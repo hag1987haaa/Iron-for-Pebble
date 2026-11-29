@@ -46,3 +46,5 @@ bool comm_service_has_pending_telemetry(void);
 int32_t comm_service_get_local_workout_steps(void);
 uint32_t comm_service_get_buffered_seconds(void);
 uint8_t comm_service_get_buffer_interval_sec(void);
+void comm_service_save_session_state(void);
+void comm_service_restore_session_state(void);

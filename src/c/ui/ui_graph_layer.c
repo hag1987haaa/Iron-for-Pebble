@@ -34,6 +34,20 @@ void ui_offline_cycle_mid_page(void) {
     }
 }
 
+int ui_offline_get_mid_page_idx(void) {
+    return s_offline_mid_idx;
+}
+
+void ui_offline_set_mid_page_idx(int idx) {
+    OfflineMidPageType list[3];
+    int count = get_offline_mid_page_list(list);
+    if (count > 0 && idx >= 0 && idx < count) {
+        s_offline_mid_idx = idx;
+    } else {
+        s_offline_mid_idx = 0;
+    }
+}
+
 static void build_offline_mid_page(MetricPageData *out_page) {
     memset(out_page, 0, sizeof(MetricPageData));
     OfflineMidPageType list[3];
@@ -90,6 +104,8 @@ static void build_offline_lower_buffer_page(MetricPageData *out_page) {
 }
 #else
 void ui_offline_cycle_mid_page(void) {}
+int ui_offline_get_mid_page_idx(void) { return 0; }
+void ui_offline_set_mid_page_idx(int idx) { (void)idx; }
 #endif
 
 // 汎用メトリック描画部品（中段・下段共通）

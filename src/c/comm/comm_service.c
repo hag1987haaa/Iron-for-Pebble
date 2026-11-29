@@ -4,6 +4,7 @@
 #include "../ui/ui_marquee.h"
 #include "../ui/ui_color_picker.h"
 #include "../ui/ui_mic_visualizer.h"
+#include "../ui/ui_graph_layer.h"
 #include "../sensor/health_monitor.h"
 #include "telemetry_buffer.h"
 #include "comm_service.h"
@@ -482,6 +483,105 @@ uint32_t comm_service_get_buffered_seconds(void) {
 uint8_t comm_service_get_buffer_interval_sec(void) {
     return telemetry_buffer_get_interval();
 }
+
+#define SESSION_PERSIST_MAGIC 0x49525353u // "IRSS"
+
+typedef struct __attribute__((__packed__)) {
+    uint32_t magic;
+    uint8_t app_state;
+    uint8_t peer_supports_batch;
+    uint8_t offline_mid_idx;
+    uint8_t reserved;
+    uint32_t elapsed_seconds;
+    uint32_t saved_wall_ts;
+    int32_t local_workout_steps;
+    int32_t saved_today_steps;
+} SessionPersistState;
+
+void comm_service_save_session_state(void) {
+    if (!s_app_state_ptr || *s_app_state_ptr != 3) {
+        if (persist_exists(PK_SESSION_STATE)) {
+            persist_delete(PK_SESSION_STATE);
+        }
+        return;
+    }
+
+    int32_t today_steps = -1;
+#if defined(PBL_HEALTH)
+    today_steps = (int32_t)health_service_sum_today(HealthMetricStepCount);
+#endif
+
+    SessionPersistState st = {
+        .magic = SESSION_PERSIST_MAGIC,
+        .app_state = *s_app_state_ptr,
+        .peer_supports_batch = s_peer_supports_telemetry_batch ? 1 : 0,
+        .offline_mid_idx = (uint8_t)ui_offline_get_mid_page_idx(),
+        .reserved = 0,
+        .elapsed_seconds = s_current_elapsed_seconds,
+        .saved_wall_ts = (uint32_t)time(NULL),
+        .local_workout_steps = s_local_workout_steps,
+        .saved_today_steps = today_steps
+    };
+    persist_write_data(PK_SESSION_STATE, &st, sizeof(st));
+}
+
+void comm_service_restore_session_state(void) {
+    if (!persist_exists(PK_SESSION_STATE)) return;
+
+    SessionPersistState st;
+    if (persist_read_data(PK_SESSION_STATE, &st, sizeof(st)) != (int)sizeof(st) ||
+        st.magic != SESSION_PERSIST_MAGIC ||
+        st.app_state != 3) {
+        persist_delete(PK_SESSION_STATE);
+        return;
+    }
+
+    uint32_t now_ts = (uint32_t)time(NULL);
+    uint32_t closed_gap_sec = (now_ts >= st.saved_wall_ts) ? (now_ts - st.saved_wall_ts) : 0;
+    s_current_elapsed_seconds = st.elapsed_seconds + closed_gap_sec;
+    comm_service_format_time_to_buffers(s_current_elapsed_seconds);
+
+    int32_t restored_steps = st.local_workout_steps;
+#if defined(PBL_HEALTH)
+    int32_t gap_steps = 0;
+    // Only recover closed-app gap steps for short same-day interruptions (<= 2h).
+    // If re-opened days/weeks later, keep the historical telemetry buffer pure so
+    // today's steps are never mixed into an old workout.
+    bool same_local_day = false;
+    if (closed_gap_sec <= 7200) {
+        time_t saved_t = (time_t)st.saved_wall_ts;
+        time_t now_t = (time_t)now_ts;
+        struct tm saved_tm = *localtime(&saved_t);
+        struct tm now_tm = *localtime(&now_t);
+        same_local_day = (saved_tm.tm_year == now_tm.tm_year && saved_tm.tm_yday == now_tm.tm_yday);
+    }
+    if (same_local_day && st.saved_today_steps >= 0) {
+        int32_t cur_today_steps = (int32_t)health_service_sum_today(HealthMetricStepCount);
+        if (cur_today_steps >= st.saved_today_steps) {
+            gap_steps = cur_today_steps - st.saved_today_steps;
+            restored_steps += gap_steps;
+        }
+    }
+#endif
+    s_local_workout_steps = restored_steps;
+    s_peer_supports_telemetry_batch = (st.peer_supports_batch != 0);
+    ui_offline_set_mid_page_idx((int)st.offline_mid_idx);
+
+#if defined(PBL_HEALTH)
+    if (gap_steps > 0 && s_peer_supports_telemetry_batch) {
+        int32_t rem = gap_steps;
+        while (rem > 0) {
+            uint8_t chunk = (rem > 255) ? 255 : (uint8_t)rem;
+            telemetry_buffer_push(now_ts, 0, chunk);
+            rem -= chunk;
+        }
+        s_telemetry_syncing_backlog = true;
+    }
+#endif
+
+    if (s_app_state_ptr) *s_app_state_ptr = 3;
+    if (s_is_paused_ptr) *s_is_paused_ptr = false;
+}
 #else
 void comm_service_record_health_sample(const HealthMonitorSample *sample) {
     if (!sample) return;
@@ -499,6 +599,8 @@ bool comm_service_has_pending_telemetry(void) { return false; }
 int32_t comm_service_get_local_workout_steps(void) { return 0; }
 uint32_t comm_service_get_buffered_seconds(void) { return 0; }
 uint8_t comm_service_get_buffer_interval_sec(void) { return 1; }
+void comm_service_save_session_state(void) {}
+void comm_service_restore_session_state(void) {}
 #endif
 
 static AppTimer *s_sync_retry_timer = NULL;
@@ -579,10 +681,20 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
                 comm_service_reset_elapsed_seconds();
 #if IRON_OFFLINE_BUFFER_ENABLED
                 s_local_workout_steps = 0;
+                if (persist_exists(PK_SESSION_STATE)) {
+                    persist_delete(PK_SESSION_STATE);
+                }
 #endif
                 s_map_transfer_in_progress = false;
                 graph_data_clear();
             }
+#if IRON_OFFLINE_BUFFER_ENABLED
+            else if (new_state == 3) {
+                comm_service_save_session_state();
+            } else if (persist_exists(PK_SESSION_STATE)) {
+                persist_delete(PK_SESSION_STATE);
+            }
+#endif
             should_update_ui = true;
         }
     }
@@ -600,9 +712,9 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         else if (t->key == MESSAGE_KEY_KEY_COMPANION_TYPE) {
             s_companion_type = (CompanionType)app_get_int_from_tuple(t);
 #if IRON_OFFLINE_BUFFER_ENABLED
-            if (s_companion_type != COMPANION_TYPE_UNKNOWN && !s_peer_supports_telemetry_batch) {
+            if (s_companion_type != COMPANION_TYPE_UNKNOWN) {
                 s_peer_supports_telemetry_batch = true;
-                if (telemetry_buffer_count() > 0 && s_telemetry_in_flight_count == 0) {
+                if (telemetry_buffer_count() > 0 && s_telemetry_in_flight_count == 0 && s_telemetry_flush_timer == NULL) {
                     s_telemetry_syncing_backlog = true;
                     schedule_telemetry_flush(300);
                 }
@@ -818,6 +930,9 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
         } else {
             bool was_syncing = s_telemetry_syncing_backlog;
             s_telemetry_syncing_backlog = false;
+            if (persist_exists(PK_SESSION_STATE)) {
+                persist_delete(PK_SESSION_STATE);
+            }
             if ((was_syncing || was_offline) && s_ui_update_cb) {
                 // Buffer completely flushed -> refresh UI to clear the sync stripe
                 s_ui_update_cb();

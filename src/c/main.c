@@ -1238,12 +1238,15 @@ static void main_window_load(Window *window) {
         &s_current_activity
     );
 
+    comm_service_restore_session_state();
+
     update_ui_state(); 
     tick_handler(NULL, SECOND_UNIT); 
 }
 
 static void main_window_unload(Window *window) {
     ui_mic_visualizer_stop();
+    comm_service_save_session_state();
     graph_data_save_to_persist();
     ui_marquee_deinit();
     

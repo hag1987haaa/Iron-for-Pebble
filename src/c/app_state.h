@@ -75,6 +75,7 @@ typedef enum {
 #define PK_ACTIVITIES_DATA_2 67
 #define PK_TELEMETRY_META 70
 #define PK_TELEMETRY_DATA_BASE 71 // Uses keys 71..78 (up to 8 x 256B = 2048B)
+#define PK_SESSION_STATE 79
 
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO) || defined(PBL_PLATFORM_FLINT)
 #define IRON_OFFLINE_BUFFER_ENABLED 1
