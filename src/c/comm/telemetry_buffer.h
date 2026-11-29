@@ -28,6 +28,9 @@ uint16_t telemetry_buffer_count(void);
 // Returns current sampling interval in seconds (1, 2, 4, ..., 64).
 uint8_t telemetry_buffer_get_interval(void);
 
+// Returns the exclusive end timestamp (s_base_ts + count * interval), or 0 if empty.
+uint32_t telemetry_buffer_get_end_ts(void);
+
 // Builds a wire-format batch packet from the head of the buffer into out_buf.
 // Returns total packet length in bytes (0 if buffer is empty), and writes the
 // number of slots included to *out_slot_count.

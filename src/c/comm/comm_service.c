@@ -673,14 +673,16 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     // 同一パケット内のMESSAGE_KEY_TIME等が新しい状態に基づいて処理されるようにする
     Tuple *t_state = dict_find(iterator, MESSAGE_KEY_STATE);
     if (t_state && s_app_state_ptr) {
+        uint8_t prev_state = *s_app_state_ptr;
         uint8_t new_state = (uint8_t)app_get_int_from_tuple(t_state);
         if (s_is_paused_ptr) *s_is_paused_ptr = (new_state != 3);
-        if (*s_app_state_ptr != new_state) {
+        if (prev_state != new_state) {
             *s_app_state_ptr = new_state;
             if (new_state == 0 || new_state == 1 || new_state == 2) {
                 comm_service_reset_elapsed_seconds();
 #if IRON_OFFLINE_BUFFER_ENABLED
                 s_local_workout_steps = 0;
+                s_latest_live_hr = 0;
                 if (persist_exists(PK_SESSION_STATE)) {
                     persist_delete(PK_SESSION_STATE);
                 }
@@ -690,6 +692,19 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
             }
 #if IRON_OFFLINE_BUFFER_ENABLED
             else if (new_state == 3) {
+                if (prev_state == 0 || prev_state == 1 || prev_state == 2) {
+                    uint32_t end_ts = telemetry_buffer_get_end_ts();
+                    uint32_t now_ts = (uint32_t)time(NULL);
+                    if (end_ts > 0 && now_ts > end_ts + 30) {
+                        if (s_telemetry_flush_timer) {
+                            app_timer_cancel(s_telemetry_flush_timer);
+                            s_telemetry_flush_timer = NULL;
+                        }
+                        s_telemetry_in_flight_count = 0;
+                        s_telemetry_syncing_backlog = false;
+                        telemetry_buffer_clear();
+                    }
+                }
                 comm_service_save_session_state();
             } else if (persist_exists(PK_SESSION_STATE)) {
                 persist_delete(PK_SESSION_STATE);

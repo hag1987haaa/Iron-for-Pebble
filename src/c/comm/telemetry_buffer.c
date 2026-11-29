@@ -159,6 +159,11 @@ uint8_t telemetry_buffer_get_interval(void) {
     return s_interval_sec;
 }
 
+uint32_t telemetry_buffer_get_end_ts(void) {
+    if (s_count == 0) return 0;
+    return s_base_ts + (uint32_t)s_count * (uint32_t)s_interval_sec;
+}
+
 size_t telemetry_buffer_peek_packet(
     uint8_t *out_buf,
     size_t max_buf_size,
@@ -357,6 +362,7 @@ void telemetry_buffer_push(uint32_t timestamp, uint8_t hr, uint8_t step_delta) {
 }
 uint16_t telemetry_buffer_count(void) { return 0; }
 uint8_t telemetry_buffer_get_interval(void) { return 1; }
+uint32_t telemetry_buffer_get_end_ts(void) { return 0; }
 size_t telemetry_buffer_peek_packet(uint8_t *out_buf, size_t max_buf_size, uint8_t latest_hr, uint16_t *out_slot_count) {
     (void)out_buf; (void)max_buf_size; (void)latest_hr;
     if (out_slot_count) *out_slot_count = 0;
