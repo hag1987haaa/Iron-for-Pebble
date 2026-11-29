@@ -10,6 +10,7 @@
 #include "ui/ui_course_picker.h"
 #include "ui/ui_graph_layer.h"
 #include "ui/ui_mic_visualizer.h"
+#include "sensor/health_monitor.h"
 
 /* ==========================================================
    グローバル変数
@@ -18,6 +19,9 @@ static Window *s_main_window;
 static Layer *s_time_layer; 
 static TextLayer *s_clock_layer, *s_dist_layer, *s_hr_layer, *s_step_layer;
 static Layer *s_graph_layer, *s_mid_bg_layer;
+#if IRON_OFFLINE_BUFFER_ENABLED
+static Layer *s_bt_hazard_layer = NULL;
+#endif
 static ActionBarLayer *s_action_bar = NULL;
 
 static GFont s_font_huge_time;
@@ -37,11 +41,7 @@ static bool s_is_paused = true;
 static bool s_is_small_screen = false;
 static bool s_is_round_screen = false;
 static bool s_is_long_workout = false;
-static bool s_has_hr_sensor = false; 
 
-#if defined(PBL_HEALTH)
-static int s_current_hr = 0;
-#endif
 static ActivityType s_current_activity = ACTIVITY_RUNNING;
 static int s_selected_color_idx = 63; // GColorWhiteARGB8
 
@@ -345,6 +345,12 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
     }
 
     if (s_app_state == 3) {
+        if (comm_service_is_offline()) {
+            ui_offline_cycle_mid_page();
+            update_ui_state();
+            vibes_short_pulse();
+            return;
+        }
         int mid_count = graph_data_get_mid_page_count();
         if (mid_count > 0) {
             int current_mode = graph_data_get_current_mid_mode();
@@ -553,6 +559,60 @@ static void graph_layer_update_callback(Layer *layer, GContext *ctx) {
     ui_graph_layer_update_proc(layer, ctx, s_app_state, s_current_main_fg);
 }
 
+#if IRON_OFFLINE_BUFFER_ENABLED
+static void bt_hazard_layer_update_callback(Layer *layer, GContext *ctx) {
+    bool is_offline = comm_service_is_offline();
+    bool has_pending = comm_service_has_pending_telemetry();
+    if (!is_offline && !has_pending) return;
+
+    GRect b = layer_get_bounds(layer);
+    int bar_w = b.size.w;
+    int bar_h = b.size.h;
+
+#if defined(PBL_PLATFORM_GABBRO) || defined(PBL_PLATFORM_EMERY)
+    const int pitch = 20;
+    const int stripe_w = 10;
+#else
+    const int pitch = 16;
+    const int stripe_w = 8;
+#endif
+
+#if defined(PBL_COLOR)
+    GColor bright_col = GColorYellow;
+#else
+    GColor bright_col = GColorWhite;
+#endif
+
+    // Animate stripe horizontally while actively flushing buffered data over BT;
+    // keep static while disconnected.
+    int phase = (!is_offline && has_pending) ? (int)((time(NULL) * 4) % pitch) : 0;
+
+    graphics_context_set_fill_color(ctx, bright_col);
+    graphics_fill_rect(ctx, GRect(0, 0, bar_w, bar_h), 0, GCornerNone);
+
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_context_set_stroke_width(ctx, 1);
+    for (int y = 0; y < bar_h; y++) {
+        for (int x = -pitch; x < bar_w + pitch; x += pitch) {
+            int sx = x - y + phase;
+            int ex = sx + stripe_w - 1;
+            if (ex < 0 || sx >= bar_w) continue;
+            if (sx < 0) sx = 0;
+            if (ex >= bar_w) ex = bar_w - 1;
+            graphics_draw_line(ctx, GPoint(sx, y), GPoint(ex, y));
+        }
+    }
+}
+
+static void bring_bt_hazard_layer_to_front(void) {
+    if (s_bt_hazard_layer && s_main_window) {
+        Layer *root = window_get_root_layer(s_main_window);
+        layer_remove_from_parent(s_bt_hazard_layer);
+        layer_add_child(root, s_bt_hazard_layer);
+    }
+}
+#endif
+
 static void time_layer_update_callback(Layer *layer, GContext *ctx) {
     graphics_context_set_text_color(ctx, s_current_main_fg);
 
@@ -717,11 +777,12 @@ static void update_ui_state(void) {
     if (s_graph_layer) layer_set_hidden(s_graph_layer, hide_pickers || s_is_discard_confirm);
     // ActionBar is always kept visible with transparent background in map mode
 
-    // 中段テキストレイヤーの表示制御
-    bool hide_mid = hide_pickers || s_is_discard_confirm || !graph_data_is_detail_mode(s_app_state);
+    // 中段テキストレイヤーの表示制御（BT切断中の計測時はオフライン専用表示のため非表示）
+    bool is_offline_workout = (s_app_state == 3) && comm_service_is_offline();
+    bool hide_mid = hide_pickers || s_is_discard_confirm || is_offline_workout || !graph_data_is_detail_mode(s_app_state);
     if (s_dist_layer) layer_set_hidden(text_layer_get_layer(s_dist_layer), hide_mid);
     if (s_step_layer) layer_set_hidden(text_layer_get_layer(s_step_layer), hide_mid);
-    if (!s_has_hr_sensor) {
+    if (!health_monitor_has_hr_sensor()) {
         if (s_hr_layer) layer_set_hidden(text_layer_get_layer(s_hr_layer), true);
     } else {
         if (s_hr_layer) layer_set_hidden(text_layer_get_layer(s_hr_layer), hide_mid);
@@ -803,6 +864,10 @@ static void update_ui_state(void) {
 
     if (s_mid_bg_layer) layer_mark_dirty(s_mid_bg_layer);
     if (s_graph_layer) layer_mark_dirty(s_graph_layer);
+#if IRON_OFFLINE_BUFFER_ENABLED
+    bring_bt_hazard_layer_to_front();
+    if (s_bt_hazard_layer) layer_mark_dirty(s_bt_hazard_layer);
+#endif
 
 #if defined(PBL_COLOR)
     if (ui_color_picker_is_active()) ui_color_picker_update_colors(s_current_main_bg, s_current_main_fg);
@@ -839,16 +904,13 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
         }
     }
 
-#if defined(PBL_HEALTH)
     static int last_hr_display = -1;
-    if (s_has_hr_sensor) {
-        int32_t interval = comm_service_get_hr_interval_setting();
-        HealthMetric metric_to_peek = (interval > 0) ? HealthMetricHeartRateRawBPM : HealthMetricHeartRateBPM;
-        s_current_hr = (int)health_service_peek_current_value(metric_to_peek);
-        if (s_current_hr != last_hr_display) {
-            last_hr_display = s_current_hr;
-            if (s_current_hr < 30) snprintf(s_hr_buf, 16, "--");
-            else snprintf(s_hr_buf, 16, "%d", s_current_hr);
+    if (health_monitor_has_hr_sensor()) {
+        int current_hr = health_monitor_poll_current_hr();
+        if (current_hr != last_hr_display) {
+            last_hr_display = current_hr;
+            if (current_hr < 30) snprintf(s_hr_buf, 16, "--");
+            else snprintf(s_hr_buf, 16, "%d", current_hr);
             if (s_hr_layer) text_layer_set_text(s_hr_layer, s_hr_buf);
         }
     } else {
@@ -857,9 +919,6 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
             last_hr_display = -2;
         }
     }
-#else
-    snprintf(s_hr_buf, 16, "--");
-#endif
     
 #if defined(PBL_COLOR)
     if (ui_color_picker_is_active() && s_action_bar) {
@@ -868,96 +927,32 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
     }
 #endif
 
-    static int s_seconds_counter = 0;
-#if defined(PBL_HEALTH)
-    static int last_sent_hr = 0;
-    static int hr_no_change_counter = 0;
-    static uint32_t s_current_sampling_period = 9999;
-#endif
-    static uint8_t last_tick_app_state = 0;
-
-    if (s_app_state == 3) {
-        if (last_tick_app_state != 3) {
-            s_seconds_counter = 0;
-#if defined(PBL_HEALTH)
-            last_sent_hr = 0;
-            hr_no_change_counter = 0;
-            s_current_sampling_period = 9999;
-#endif
-        }
-        s_seconds_counter++;
-
+    if (s_app_state == 3 && !s_is_paused) {
         // 計測中かつ非ポーズ時：ウォッチ側のハードウェアRTC（毎秒ジャスト）で
         // 規則正しく等間隔に +1秒 して描画を更新する。
         // これによりBluetoothパケットの到着揺らぎ（ジッター）に左右されず、滑らかに時計が進む。
-        if (!s_is_paused) {
-            comm_service_increment_elapsed_seconds();
-            if (s_time_layer) layer_mark_dirty(s_time_layer);
-            if (ui_map_is_active()) ui_map_mark_dirty();
-        }
-
-#if defined(PBL_HEALTH)
-        if (s_has_hr_sensor) {
-            bool should_send_steps = (s_seconds_counter % 5 == 0);
-            bool should_send_hr = false;
-            uint32_t target_sample_period = 0;
-
-            int32_t interval = comm_service_get_hr_interval_setting();
-            const int BURST_APPLIES_ABOVE_INTERVAL = 10;
-            bool burst_mode_applies = (interval > BURST_APPLIES_ABOVE_INTERVAL);
-
-            if (burst_mode_applies) {
-                const int BURST_TOTAL_DURATION = 10;
-                const int BURST_WARMUP_DURATION = 5;
-                int seconds_into_cycle = (s_seconds_counter - 1) % interval;
-                bool is_in_burst_window = (seconds_into_cycle < BURST_TOTAL_DURATION);
-
-                if (is_in_burst_window) {
-                    target_sample_period = 1;
-                    if (seconds_into_cycle >= BURST_WARMUP_DURATION) {
-                        should_send_hr = true;
-                    }
-                } else {
-                    target_sample_period = 0;
-                }
-            } else {
-                if (interval < 0) {
-                    target_sample_period = abs(interval);
-                } else if (interval > 0) {
-                    target_sample_period = 1;
-                } else {
-                    target_sample_period = 0;
-                }
-
-                bool hr_value_changed = (s_current_hr != last_sent_hr);
-                if (!hr_value_changed) hr_no_change_counter++;
-                should_send_hr = hr_value_changed || (hr_no_change_counter >= 5);
-            }
-
-            if (target_sample_period != s_current_sampling_period) {
-                health_service_set_heart_rate_sample_period(target_sample_period);
-                s_current_sampling_period = target_sample_period;
-            }
-
-            int step_val = (int)health_service_sum_today(HealthMetricStepCount);
-            if (should_send_hr) {
-                last_sent_hr = s_current_hr;
-                hr_no_change_counter = 0;
-            }
-            comm_service_send_health_data(should_send_steps, should_send_hr, step_val, s_current_hr);
-        }
-#endif
-    } else {
-        if (last_tick_app_state == 3) {
-#if defined(PBL_HEALTH)
-            if (s_current_sampling_period != 0) {
-                health_service_set_heart_rate_sample_period(0);
-                s_current_sampling_period = 0;
-            }
-#endif
-        }
+        comm_service_increment_elapsed_seconds();
+        if (s_time_layer) layer_mark_dirty(s_time_layer);
+        if (ui_map_is_active()) ui_map_mark_dirty();
     }
-    last_tick_app_state = s_app_state;
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (!comm_service_is_offline() && comm_service_has_pending_telemetry()) {
+        // バッファ同期中は上端ハザード帯をアニメーション更新
+        if (s_bt_hazard_layer) layer_mark_dirty(s_bt_hazard_layer);
+    }
+#endif
+
+    HealthMonitorSample sample;
+    if (health_monitor_on_tick(s_app_state == 3, &sample)) {
+        comm_service_record_health_sample(&sample);
+    }
+
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (s_app_state == 3 && comm_service_is_offline()) {
+        if (s_mid_bg_layer) layer_mark_dirty(s_mid_bg_layer);
+        if (s_graph_layer) layer_mark_dirty(s_graph_layer);
+    }
+#endif
 }
 
 /* ==========================================================
@@ -974,12 +969,6 @@ static void main_window_load(Window *window) {
     s_is_round_screen = true;
 #else
     s_is_round_screen = (wt == 180 && h == 180) || (wt == 260 && h == 260); 
-#endif
-
-#if defined(PBL_HEALTH)
-    s_has_hr_sensor = (health_service_metric_accessible(HealthMetricHeartRateBPM, time(NULL), time(NULL)) & HealthServiceAccessibilityMaskAvailable) != 0;
-#else
-    s_has_hr_sensor = false;
 #endif
 
     s_action_bar = action_bar_layer_create();
@@ -1221,6 +1210,19 @@ static void main_window_load(Window *window) {
     text_layer_set_text(s_clock_layer, s_clock_buf);
     layer_add_child(wl, text_layer_get_layer(s_clock_layer));
 
+#if IRON_OFFLINE_BUFFER_ENABLED
+#if defined(PBL_PLATFORM_GABBRO)
+    const int hazard_h = 14;
+#elif defined(PBL_PLATFORM_EMERY)
+    const int hazard_h = 12;
+#else // flint (144x168)
+    const int hazard_h = 8;
+#endif
+    s_bt_hazard_layer = layer_create(GRect(0, 0, wt, hazard_h));
+    layer_set_update_proc(s_bt_hazard_layer, bt_hazard_layer_update_callback);
+    layer_add_child(wl, s_bt_hazard_layer);
+#endif
+
     graph_data_load_from_persist(&s_current_activity, &s_selected_color_idx);
 #if defined(PBL_COLOR)
     ui_color_picker_set_selected_idx(s_selected_color_idx);
@@ -1233,7 +1235,7 @@ static void main_window_load(Window *window) {
         s_dist_buf, s_hr_buf, s_step_buf,
         s_dist_layer, s_hr_layer, s_step_layer,
         &s_app_state, &s_is_paused, &s_is_long_workout,
-        &s_current_activity, s_has_hr_sensor
+        &s_current_activity
     );
 
     update_ui_state(); 
@@ -1258,6 +1260,12 @@ static void main_window_unload(Window *window) {
     ui_color_picker_destroy();
 #endif
 
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (s_bt_hazard_layer) {
+        layer_destroy(s_bt_hazard_layer);
+        s_bt_hazard_layer = NULL;
+    }
+#endif
     if (s_time_layer) layer_destroy(s_time_layer);
     TextLayer *destroy_tls[] = { s_clock_layer, s_dist_layer, s_step_layer, s_hr_layer };
     for (uint32_t i = 0; i < ARRAY_LENGTH(destroy_tls); i++) {
@@ -1272,6 +1280,7 @@ static void main_window_unload(Window *window) {
 }
 
 static void init(void) {
+    health_monitor_init();
     graph_data_init();
     ui_course_picker_init();
     ui_activity_picker_init();
@@ -1293,11 +1302,7 @@ static void init(void) {
 
 static void deinit(void) {
     comm_service_deinit();
-#if defined(PBL_HEALTH)
-    if (s_has_hr_sensor) {
-        health_service_set_heart_rate_sample_period(0);
-    }
-#endif
+    health_monitor_deinit();
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_CHALK) || defined(PBL_PLATFORM_GABBRO)
     touch_service_unsubscribe();
 #endif

@@ -2,6 +2,95 @@
 #include "ui_graph_layer.h"
 #include "ui_marquee.h"
 #include "../comm/graph_data.h"
+#include "../comm/comm_service.h"
+#include "../sensor/health_monitor.h"
+
+#if IRON_OFFLINE_BUFFER_ENABLED
+typedef enum {
+    OFFLINE_MID_HR = 0,
+    OFFLINE_MID_STEPS = 1,
+    OFFLINE_MID_CLOCK = 2
+} OfflineMidPageType;
+
+static int s_offline_mid_idx = 0;
+
+static int get_offline_mid_page_list(OfflineMidPageType *out_list) {
+    int count = 0;
+#if defined(PBL_HEALTH)
+    if (health_monitor_has_hr_sensor()) {
+        out_list[count++] = OFFLINE_MID_HR;
+    }
+    out_list[count++] = OFFLINE_MID_STEPS;
+#endif
+    out_list[count++] = OFFLINE_MID_CLOCK;
+    return count;
+}
+
+void ui_offline_cycle_mid_page(void) {
+    OfflineMidPageType list[3];
+    int count = get_offline_mid_page_list(list);
+    if (count > 0) {
+        s_offline_mid_idx = (s_offline_mid_idx + 1) % count;
+    }
+}
+
+static void build_offline_mid_page(MetricPageData *out_page) {
+    memset(out_page, 0, sizeof(MetricPageData));
+    OfflineMidPageType list[3];
+    int count = get_offline_mid_page_list(list);
+    if (count <= 0) return;
+    if (s_offline_mid_idx >= count) s_offline_mid_idx = 0;
+
+    switch (list[s_offline_mid_idx]) {
+        case OFFLINE_MID_HR: {
+            snprintf(out_page->name, sizeof(out_page->name), "HEART");
+            int hr = health_monitor_poll_current_hr();
+            if (hr >= 30 && hr <= 250) {
+                snprintf(out_page->value, sizeof(out_page->value), "%d", hr);
+            } else {
+                snprintf(out_page->value, sizeof(out_page->value), "--");
+            }
+            snprintf(out_page->unit, sizeof(out_page->unit), "bpm");
+            break;
+        }
+        case OFFLINE_MID_STEPS: {
+            snprintf(out_page->name, sizeof(out_page->name), "STEPS");
+            int32_t steps = comm_service_get_local_workout_steps();
+            if (steps < 0) steps = 0;
+            snprintf(out_page->value, sizeof(out_page->value), "%ld", (long)steps);
+            snprintf(out_page->unit, sizeof(out_page->unit), "steps");
+            break;
+        }
+        case OFFLINE_MID_CLOCK:
+        default: {
+            snprintf(out_page->name, sizeof(out_page->name), "CLOCK");
+            clock_copy_time_string(out_page->value, sizeof(out_page->value));
+            out_page->unit[0] = '\0';
+            break;
+        }
+    }
+}
+
+static void build_offline_lower_buffer_page(MetricPageData *out_page) {
+    memset(out_page, 0, sizeof(MetricPageData));
+    snprintf(out_page->name, sizeof(out_page->name), "BUFFER");
+    uint32_t sec = comm_service_get_buffered_seconds();
+    uint8_t interval = comm_service_get_buffer_interval_sec();
+    if (sec >= 3600) {
+        uint32_t h = sec / 3600;
+        uint32_t m = (sec % 3600) / 60;
+        snprintf(out_page->value, sizeof(out_page->value), "%lu:%02lu", (unsigned long)h, (unsigned long)m);
+        snprintf(out_page->unit, sizeof(out_page->unit), "h %us", (unsigned)interval);
+    } else {
+        uint32_t m = sec / 60;
+        uint32_t s = sec % 60;
+        snprintf(out_page->value, sizeof(out_page->value), "%02lu:%02lu", (unsigned long)m, (unsigned long)s);
+        snprintf(out_page->unit, sizeof(out_page->unit), "%us", (unsigned)interval);
+    }
+}
+#else
+void ui_offline_cycle_mid_page(void) {}
+#endif
 
 // 汎用メトリック描画部品（中段・下段共通）
 void ui_metric_render_page(GContext *ctx, GRect bounds, const MetricPageData *page, bool is_inverted, GColor main_bg, GColor main_fg, int screen_width) {
@@ -161,6 +250,16 @@ void ui_graph_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, 
     graphics_context_set_fill_color(ctx, fg_color);
     graphics_context_set_stroke_color(ctx, fg_color);
     graphics_context_set_text_color(ctx, fg_color);
+
+#if IRON_OFFLINE_BUFFER_ENABLED
+    // BT切断中（計測時）は下段をバッファ蓄積時間の固定数値表示に切り替え
+    if (app_state == 3 && comm_service_is_offline()) {
+        MetricPageData buf_page;
+        build_offline_lower_buffer_page(&buf_page);
+        ui_metric_render_page(ctx, GRect(0, 0, active_w, b.size.h), &buf_page, false, GColorBlack, fg_color, wt);
+        return;
+    }
+#endif
 
     // 下段がテキスト項目モードの場合
     if (!graph_data_is_lower_graph_mode()) {
@@ -381,6 +480,16 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
         graphics_context_set_text_color(ctx, main_fg);
         graphics_context_set_stroke_color(ctx, main_fg);
     }
+
+#if IRON_OFFLINE_BUFFER_ENABLED
+    // BT切断中（計測時）は中段をPebbleローカル計測値（HEART / STEPS / CLOCK）に切り替え
+    if (is_active && comm_service_is_offline()) {
+        MetricPageData offline_page;
+        build_offline_mid_page(&offline_page);
+        ui_metric_render_page(ctx, GRect(0, upper_h, active_w, mid_h), &offline_page, true, main_bg, main_fg, wt);
+        return;
+    }
+#endif
 
     if (!graph_data_is_detail_mode(app_state)) {
         const MidPageData *page = graph_data_get_current_mid_page();

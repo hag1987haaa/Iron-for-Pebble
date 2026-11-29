@@ -4,6 +4,8 @@
 #include "../ui/ui_marquee.h"
 #include "../ui/ui_color_picker.h"
 #include "../ui/ui_mic_visualizer.h"
+#include "../sensor/health_monitor.h"
+#include "telemetry_buffer.h"
 #include "comm_service.h"
 
 // ============================================================================
@@ -110,13 +112,27 @@ static uint8_t *s_app_state_ptr = NULL;
 static bool *s_is_paused_ptr = NULL;
 static bool *s_is_long_workout_ptr = NULL;
 static ActivityType *s_current_activity_ptr = NULL;
-static bool s_has_hr_sensor = false;
-static int32_t s_hr_interval_setting = 0;
 static bool s_map_open_requested = false;
 
 
 static uint32_t s_current_elapsed_seconds = 0;
 static bool s_map_transfer_in_progress = false;
+
+#if IRON_OFFLINE_BUFFER_ENABLED
+static bool s_bt_connected = true;
+static bool s_link_lost = false;
+static time_t s_last_rx_time = 0;
+static int32_t s_local_workout_steps = 0;
+static uint8_t s_latest_live_hr = 0;
+static uint16_t s_telemetry_in_flight_count = 0;
+static bool s_telemetry_syncing_backlog = false;
+static bool s_peer_supports_telemetry_batch = false;
+static AppTimer *s_telemetry_flush_timer = NULL;
+static uint8_t s_telemetry_tx_buf[TELEMETRY_BATCH_HEADER_SIZE + TELEMETRY_MAX_SAMPLES_PER_PACKET * sizeof(TelemetrySlot)];
+
+static void schedule_telemetry_flush(uint32_t delay_ms);
+static void try_flush_telemetry_internal(void);
+#endif
 
 static inline void format_2digits(char *buf, uint32_t val) {
     buf[0] = '0' + (char)((val / 10) % 10);
@@ -198,7 +214,7 @@ void comm_service_set_ui_buffers(
     char *dist_buf, char *hr_buf, char *step_buf,
     TextLayer *dist_layer, TextLayer *hr_layer, TextLayer *step_layer,
     uint8_t *app_state_ptr, bool *is_paused_ptr, bool *is_long_workout_ptr,
-    ActivityType *current_activity_ptr, bool has_hr_sensor
+    ActivityType *current_activity_ptr
 ) {
     s_time_hour_buf = time_hour_buf;
     s_time_min_buf = time_min_buf;
@@ -213,7 +229,6 @@ void comm_service_set_ui_buffers(
     s_is_paused_ptr = is_paused_ptr;
     s_is_long_workout_ptr = is_long_workout_ptr;
     s_current_activity_ptr = current_activity_ptr;
-    s_has_hr_sensor = has_hr_sensor;
 }
 
 static AppEventID s_pending_button_event = EVENT_NONE;
@@ -322,9 +337,169 @@ void comm_service_send_health_data(bool send_steps, bool send_hr, int steps, int
     }
 }
 
-int32_t comm_service_get_hr_interval_setting(void) {
-    return s_hr_interval_setting;
+#if IRON_OFFLINE_BUFFER_ENABLED
+static void telemetry_flush_timer_callback(void *context) {
+    s_telemetry_flush_timer = NULL;
+    try_flush_telemetry_internal();
 }
+
+static void schedule_telemetry_flush(uint32_t delay_ms) {
+    if (s_telemetry_flush_timer) {
+        app_timer_cancel(s_telemetry_flush_timer);
+        s_telemetry_flush_timer = NULL;
+    }
+    s_telemetry_flush_timer = app_timer_register(delay_ms, telemetry_flush_timer_callback, NULL);
+}
+
+static void try_flush_telemetry_internal(void) {
+    if (!s_peer_supports_telemetry_batch) return;
+    if (!s_bt_connected) return;
+    if (s_telemetry_in_flight_count > 0) return;
+    if (telemetry_buffer_count() == 0) return;
+
+    // Priority guard: yield to user button events and active map transfer/display
+    if (s_pending_button_event != EVENT_NONE || s_map_transfer_in_progress) {
+        schedule_telemetry_flush(300);
+        return;
+    }
+    if (ui_map_is_active()) {
+        schedule_telemetry_flush(500);
+        return;
+    }
+
+    uint16_t slot_count = 0;
+    size_t packet_len = telemetry_buffer_peek_packet(
+        s_telemetry_tx_buf,
+        sizeof(s_telemetry_tx_buf),
+        s_latest_live_hr,
+        &slot_count
+    );
+    if (packet_len == 0 || slot_count == 0) return;
+
+    DictionaryIterator *iter;
+    AppMessageResult res = app_message_outbox_begin(&iter);
+    if (res != APP_MSG_OK) {
+        schedule_telemetry_flush(250);
+        return;
+    }
+
+    dict_write_data(iter, MESSAGE_KEY_KEY_TELEMETRY_BATCH, s_telemetry_tx_buf, packet_len);
+    s_telemetry_in_flight_count = slot_count;
+    res = app_message_outbox_send();
+    if (res != APP_MSG_OK) {
+        s_telemetry_in_flight_count = 0;
+        schedule_telemetry_flush(500);
+    }
+}
+
+void comm_service_record_health_sample(const HealthMonitorSample *sample) {
+    if (!sample) return;
+
+    // Backwards compatibility: if paired with an older companion app that has not
+    // advertised KEY_COMPANION_TYPE, fall back to legacy KEY_HR / KEY_STEPS messages.
+    if (!s_peer_supports_telemetry_batch) {
+        comm_service_send_health_data(
+            sample->should_emit_steps,
+            sample->should_emit_hr,
+            (int)sample->total_steps,
+            (int)sample->hr
+        );
+        return;
+    }
+
+    s_latest_live_hr = sample->hr;
+    telemetry_buffer_push(sample->timestamp, sample->hr, sample->step_delta);
+
+    // If active workout has received no phone packet for >= 8s, mark link lost
+    if (!s_link_lost && s_last_rx_time > 0 && (time(NULL) - s_last_rx_time) >= 8) {
+        s_link_lost = true;
+        if (s_ui_update_cb) s_ui_update_cb();
+    }
+
+    uint16_t pending = telemetry_buffer_count();
+    if (comm_service_is_offline()) {
+        s_local_workout_steps += sample->step_delta;
+        if (pending > 0) s_telemetry_syncing_backlog = true;
+        // Periodically probe if OS still reports BT connected so we recover quickly
+        if (s_bt_connected && s_telemetry_in_flight_count == 0 && s_telemetry_flush_timer == NULL) {
+            schedule_telemetry_flush(3000);
+        }
+        return;
+    }
+
+    if (pending == 0) return;
+    if (pending > 5) {
+        s_telemetry_syncing_backlog = true;
+    }
+
+    // Flush immediately on HR change, every 5s step cadence, or when backlog exists
+    if (sample->should_emit_hr || sample->should_emit_steps || pending >= 5) {
+        if (s_telemetry_in_flight_count == 0 && s_telemetry_flush_timer == NULL) {
+            try_flush_telemetry_internal();
+        }
+    }
+}
+
+static void bt_connection_handler(bool connected) {
+    s_bt_connected = connected;
+    if (!connected) {
+        s_link_lost = true;
+    } else {
+        s_link_lost = false;
+        s_last_rx_time = time(NULL);
+        comm_service_request_sync();
+        if (telemetry_buffer_count() > 0) {
+            s_telemetry_syncing_backlog = true;
+            schedule_telemetry_flush(500);
+        }
+    }
+    if (s_ui_update_cb) {
+        s_ui_update_cb();
+    }
+}
+
+bool comm_service_is_bt_connected(void) {
+    return s_bt_connected;
+}
+
+bool comm_service_is_offline(void) {
+    return (!s_bt_connected) || s_link_lost;
+}
+
+bool comm_service_has_pending_telemetry(void) {
+    return s_telemetry_syncing_backlog &&
+           ((telemetry_buffer_count() > 0) || (s_telemetry_in_flight_count > 0));
+}
+
+int32_t comm_service_get_local_workout_steps(void) {
+    return s_local_workout_steps;
+}
+
+uint32_t comm_service_get_buffered_seconds(void) {
+    return (uint32_t)telemetry_buffer_count() * (uint32_t)telemetry_buffer_get_interval();
+}
+
+uint8_t comm_service_get_buffer_interval_sec(void) {
+    return telemetry_buffer_get_interval();
+}
+#else
+void comm_service_record_health_sample(const HealthMonitorSample *sample) {
+    if (!sample) return;
+    comm_service_send_health_data(
+        sample->should_emit_steps,
+        sample->should_emit_hr,
+        (int)sample->total_steps,
+        (int)sample->hr
+    );
+}
+
+bool comm_service_is_bt_connected(void) { return true; }
+bool comm_service_is_offline(void) { return false; }
+bool comm_service_has_pending_telemetry(void) { return false; }
+int32_t comm_service_get_local_workout_steps(void) { return 0; }
+uint32_t comm_service_get_buffered_seconds(void) { return 0; }
+uint8_t comm_service_get_buffer_interval_sec(void) { return 1; }
+#endif
 
 static AppTimer *s_sync_retry_timer = NULL;
 static int s_sync_retry_count = 0;
@@ -378,6 +553,20 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     int received_cmd = 0;
     const char *received_alert_msg = NULL;
 
+#if IRON_OFFLINE_BUFFER_ENABLED
+    bool was_offline = comm_service_is_offline();
+    s_bt_connected = true;
+    s_link_lost = false;
+    s_last_rx_time = time(NULL);
+    if (was_offline) {
+        should_update_ui = true;
+        if (telemetry_buffer_count() > 0 && s_telemetry_in_flight_count == 0) {
+            s_telemetry_syncing_backlog = true;
+            schedule_telemetry_flush(300);
+        }
+    }
+#endif
+
     // 状態遷移(MESSAGE_KEY_STATE)が含まれている場合は最優先で適用し、
     // 同一パケット内のMESSAGE_KEY_TIME等が新しい状態に基づいて処理されるようにする
     Tuple *t_state = dict_find(iterator, MESSAGE_KEY_STATE);
@@ -388,6 +577,9 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
             *s_app_state_ptr = new_state;
             if (new_state == 0 || new_state == 1 || new_state == 2) {
                 comm_service_reset_elapsed_seconds();
+#if IRON_OFFLINE_BUFFER_ENABLED
+                s_local_workout_steps = 0;
+#endif
                 s_map_transfer_in_progress = false;
                 graph_data_clear();
             }
@@ -407,6 +599,15 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         }
         else if (t->key == MESSAGE_KEY_KEY_COMPANION_TYPE) {
             s_companion_type = (CompanionType)app_get_int_from_tuple(t);
+#if IRON_OFFLINE_BUFFER_ENABLED
+            if (s_companion_type != COMPANION_TYPE_UNKNOWN && !s_peer_supports_telemetry_batch) {
+                s_peer_supports_telemetry_batch = true;
+                if (telemetry_buffer_count() > 0 && s_telemetry_in_flight_count == 0) {
+                    s_telemetry_syncing_backlog = true;
+                    schedule_telemetry_flush(300);
+                }
+            }
+#endif
         }
         else if (t->key == MESSAGE_KEY_STATE) {
             // 先行処理済み
@@ -448,13 +649,16 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
                     snprintf(s_step_buf, 16, "%s", t->value->cstring);
                 } else {
                     int ds = app_get_int_from_tuple(t);
+#if IRON_OFFLINE_BUFFER_ENABLED
+                    s_local_workout_steps = ds;
+#endif
                     if (ds >= 10000) snprintf(s_step_buf, 16, "%d.%dK", ds / 1000, (ds % 1000) / 100);
                     else snprintf(s_step_buf, 16, "%d", ds);
                 }
                 if (s_step_layer) text_layer_set_text(s_step_layer, s_step_buf);
             }
         }
-        else if (t->key == KEY_HR && s_has_hr_sensor) {
+        else if (t->key == KEY_HR && health_monitor_has_hr_sensor()) {
             if (s_hr_buf && t->type == TUPLE_CSTRING && t->length > 0) {
                 snprintf(s_hr_buf, 16, "%s", t->value->cstring);
                 if (s_hr_layer) text_layer_set_text(s_hr_layer, s_hr_buf);
@@ -542,11 +746,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         }
 #endif
         else if (t->key == KEY_HR_INTERVAL) {
-#if defined(PBL_HEALTH)
-            if (s_has_hr_sensor) {
-                s_hr_interval_setting = app_get_int_from_tuple(t);
-            }
-#endif
+            health_monitor_set_hr_interval(app_get_int_from_tuple(t));
         }
         t = dict_read_next(iterator);
     }
@@ -604,6 +804,31 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
 }
 
 static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
+#if IRON_OFFLINE_BUFFER_ENABLED
+    bool was_offline = comm_service_is_offline();
+    s_bt_connected = true;
+    s_link_lost = false;
+    s_last_rx_time = time(NULL);
+    if (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH)) {
+        telemetry_buffer_consume(s_telemetry_in_flight_count);
+        s_telemetry_in_flight_count = 0;
+        if (telemetry_buffer_count() > 0 && s_bt_connected) {
+            // Pace consecutive backfill chunks (200ms) so UI/button/stats traffic stays responsive
+            schedule_telemetry_flush(200);
+        } else {
+            bool was_syncing = s_telemetry_syncing_backlog;
+            s_telemetry_syncing_backlog = false;
+            if ((was_syncing || was_offline) && s_ui_update_cb) {
+                // Buffer completely flushed -> refresh UI to clear the sync stripe
+                s_ui_update_cb();
+            }
+            was_offline = false;
+        }
+    }
+    if (was_offline && s_ui_update_cb) {
+        s_ui_update_cb();
+    }
+#endif
     if (s_pending_button_event != EVENT_NONE) {
         send_pending_button_event_internal();
     }
@@ -611,6 +836,25 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
 
 static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResult reason, void *context) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "Outbox send failed: %d", (int)reason);
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (reason == APP_MSG_NOT_CONNECTED || reason == APP_MSG_SEND_TIMEOUT || reason == APP_MSG_SEND_REJECTED) {
+        bool was_offline = comm_service_is_offline();
+        s_link_lost = true;
+        if (!was_offline && s_ui_update_cb) {
+            s_ui_update_cb();
+        }
+    }
+    if (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH)) {
+        // Keep buffered data intact for retry when connection recovers
+        s_telemetry_in_flight_count = 0;
+        if (telemetry_buffer_count() > 0) {
+            s_telemetry_syncing_backlog = true;
+            if (s_bt_connected) {
+                schedule_telemetry_flush(3000);
+            }
+        }
+    }
+#endif
     if (s_pending_button_event != EVENT_NONE && s_pending_button_retry_count < 10) {
         s_pending_button_retry_count++;
         if (s_button_retry_timer) {
@@ -624,6 +868,15 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
 void comm_service_init(CommServiceUIUpdateCallback ui_update_cb, CommServiceGraphDirtyCallback graph_dirty_cb) {
     s_ui_update_cb = ui_update_cb;
     s_graph_dirty_cb = graph_dirty_cb;
+#if IRON_OFFLINE_BUFFER_ENABLED
+    telemetry_buffer_init();
+    s_bt_connected = connection_service_peek_pebble_app_connection();
+    s_link_lost = !s_bt_connected;
+    s_last_rx_time = s_bt_connected ? time(NULL) : 0;
+    connection_service_subscribe((ConnectionHandlers) {
+        .pebble_app_connection_handler = bt_connection_handler
+    });
+#endif
     app_message_register_inbox_received(inbox_received_callback);
     app_message_register_outbox_sent(outbox_sent_callback);
     app_message_register_outbox_failed(outbox_failed_callback);
@@ -632,10 +885,27 @@ void comm_service_init(CommServiceUIUpdateCallback ui_update_cb, CommServiceGrap
 #else
     app_message_open(1024, 256);
 #endif
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (telemetry_buffer_count() > 0) {
+        s_telemetry_syncing_backlog = true;
+        if (s_bt_connected) {
+            schedule_telemetry_flush(600);
+        }
+    }
+#endif
 }
 
 void comm_service_deinit(void) {
     cancel_vibe_chain();
+#if IRON_OFFLINE_BUFFER_ENABLED
+    connection_service_unsubscribe();
+    if (s_telemetry_flush_timer) {
+        app_timer_cancel(s_telemetry_flush_timer);
+        s_telemetry_flush_timer = NULL;
+    }
+    s_telemetry_in_flight_count = 0;
+    telemetry_buffer_deinit();
+#endif
     if (s_button_retry_timer) {
         app_timer_cancel(s_button_retry_timer);
         s_button_retry_timer = NULL;
