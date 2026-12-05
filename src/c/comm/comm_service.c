@@ -890,11 +890,51 @@ static void sync_retry_timer_callback(void *context) {
     comm_service_request_sync();
 }
 
+// ---- Watch battery report -------------------------------------------------
+// The phone can't read the watch battery through PebbleKit2, so the watch reports it: at
+// startup (with the sync request), whenever it changes, and when a workout is being prepared.
+// Value: charge percent (0-100) in the low byte, bit 8 set while charging or plugged in.
+#define BATTERY_REPORT_MAX_RETRIES 10
+static AppTimer *s_battery_retry_timer = NULL;
+static uint8_t s_battery_retry_count = 0;
+
+static int32_t battery_report_value(void) {
+    BatteryChargeState s = battery_state_service_peek();
+    return (int32_t)s.charge_percent | ((s.is_charging || s.is_plugged) ? 0x100 : 0);
+}
+
+static void battery_retry_timer_callback(void *context) {
+    s_battery_retry_timer = NULL;
+    comm_service_send_battery();
+}
+
+void comm_service_send_battery(void) {
+    DictionaryIterator *iter;
+    if (app_message_outbox_begin(&iter) == APP_MSG_OK) {
+        dict_write_int32(iter, MESSAGE_KEY_KEY_WATCH_BATTERY, battery_report_value());
+        if (app_message_outbox_send() == APP_MSG_OK) {
+            s_battery_retry_count = 0;
+            return;
+        }
+    }
+    // Outbox busy (e.g. map transfer): try again shortly, a limited number of times.
+    if (s_battery_retry_count < BATTERY_REPORT_MAX_RETRIES && !s_battery_retry_timer) {
+        s_battery_retry_count++;
+        s_battery_retry_timer = app_timer_register(1000, battery_retry_timer_callback, NULL);
+    }
+}
+
+static void battery_state_handler(BatteryChargeState charge) {
+    s_battery_retry_count = 0;
+    comm_service_send_battery();
+}
+
 void comm_service_request_sync(void) {
     DictionaryIterator *iter;
     AppMessageResult res = app_message_outbox_begin(&iter);
     if (res == APP_MSG_OK) {
         dict_write_int32(iter, MESSAGE_KEY_CMD, 5);
+        dict_write_int32(iter, MESSAGE_KEY_KEY_WATCH_BATTERY, battery_report_value());
         res = app_message_outbox_send();
         if (res == APP_MSG_OK) {
             s_sync_retry_count = 0;
@@ -972,6 +1012,10 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         if (s_is_paused_ptr) *s_is_paused_ptr = (new_state != 3);
         if (prev_state != new_state) {
             *s_app_state_ptr = new_state;
+            if (new_state == 1 || new_state == 2) {
+                s_battery_retry_count = 0;
+                comm_service_send_battery();
+            }
             if (new_state == 0 || new_state == 1 || new_state == 2) {
                 comm_service_reset_elapsed_seconds();
 #if IRON_OFFLINE_BUFFER_ENABLED
@@ -1321,6 +1365,7 @@ void comm_service_init(CommServiceUIUpdateCallback ui_update_cb, CommServiceGrap
         .pebble_app_connection_handler = bt_connection_handler
     });
 #endif
+    battery_state_service_subscribe(battery_state_handler);
     app_message_register_inbox_received(inbox_received_callback);
     app_message_register_outbox_sent(outbox_sent_callback);
     app_message_register_outbox_failed(outbox_failed_callback);
@@ -1359,6 +1404,11 @@ void comm_service_deinit(void) {
     if (s_sync_retry_timer) {
         app_timer_cancel(s_sync_retry_timer);
         s_sync_retry_timer = NULL;
+    }
+    battery_state_service_unsubscribe();
+    if (s_battery_retry_timer) {
+        app_timer_cancel(s_battery_retry_timer);
+        s_battery_retry_timer = NULL;
     }
     s_pending_button_event = EVENT_NONE;
 }

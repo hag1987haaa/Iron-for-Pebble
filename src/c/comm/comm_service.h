@@ -22,6 +22,8 @@ void comm_service_send_lower_id(int lower_id);
 void comm_service_send_health_data(bool send_steps, bool send_hr, int steps, int hr);
 void comm_service_record_health_sample(const HealthMonitorSample *sample);
 void comm_service_request_sync(void);
+/** Report the watch battery to the phone (percent, bit 8 = charging). */
+void comm_service_send_battery(void);
 void comm_service_send_course_toggle(bool is_enabled, const char *course_name);
 
 
