@@ -444,12 +444,16 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
         vibes_short_pulse();
         return;
     }
-    if (s_app_state == 6 && (comm_service_is_local_offline_session() || comm_service_is_offline() || comm_service_has_completed_offline_session())) {
-        // オフラインRESULT画面: SELECTでIDLE(0)へ戻る（未送信バッファは保持し次回接続時に同期）
+    if (s_app_state == 6) {
+        // RESULT画面: SELECTで即座にIDLE(0)へ戻る
+        // （オフライン保存の同期完了後はAndroid側がすでにIDLEのため、ウォッチ側で確実にリセットする）
         s_app_state = 0;
         s_is_paused = true;
         comm_service_reset_elapsed_seconds();
         update_ui_state();
+        if (!comm_service_is_offline() && !comm_service_has_completed_offline_session()) {
+            comm_service_send_button_event(EVENT_BUTTON_SELECT_CLICK);
+        }
         vibes_short_pulse();
         return;
     }
