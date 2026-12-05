@@ -51,7 +51,8 @@
             "KEY_ALERT_MSG": 10026,
             "KEY_COMPANION_TYPE": 10027,
             "KEY_ACTIVITIES_DATA": 10028,
-            "KEY_TELEMETRY_BATCH": 10029
+            "KEY_TELEMETRY_BATCH": 10029,
+            "KEY_OFFLINE_SESSION": 10030
         },
         "projectType": "native",
         "resources": {

@@ -278,12 +278,63 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
         s_app_state = 1;
         s_is_paused = true;
         update_ui_state();
+    } else if (s_app_state == 1) {
+#if IRON_OFFLINE_BUFFER_ENABLED
+        if (comm_service_is_offline()) {
+            if (comm_service_has_completed_offline_session()) {
+                // 未送信の完了済みオフライン記録が1件残っている間は上書きを防止
+                ui_marquee_trigger_custom("SYNC UNSENT DATA FIRST", s_current_main_fg, s_current_main_bg, s_app_state);
+                vibes_double_pulse();
+                return;
+            }
+            // オフライン表示(ストライプバー+案内)確認後の2回目UPでウォッチ単独スタート
+            comm_service_start_local_offline_session(s_current_activity);
+            s_app_state = 3;
+            s_is_paused = false;
+            update_ui_state();
+            vibes_short_pulse();
+            return;
+        }
+#endif
     } else if (s_app_state == 2) {
         // READY時にUPを押したら即座に状態3(ACTIVE)へ楽観的UI更新
         s_app_state = 3;
         s_is_paused = false;
         update_ui_state();
     }
+#if IRON_OFFLINE_BUFFER_ENABLED
+    else if (s_app_state == 3 && (comm_service_is_local_offline_session() || comm_service_is_offline())) {
+        // オフライン計測中: UPで一時停止
+        s_app_state = 4;
+        s_is_paused = true;
+        comm_service_pause_local_offline_session();
+        update_ui_state();
+        if (!comm_service_is_local_offline_session()) {
+            comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
+        }
+        vibes_short_pulse();
+        return;
+    } else if (s_app_state == 4 && (comm_service_is_local_offline_session() || comm_service_is_offline())) {
+        // オフライン一時停止中: UPで再開
+        s_app_state = 3;
+        s_is_paused = false;
+        comm_service_resume_local_offline_session();
+        update_ui_state();
+        if (!comm_service_is_local_offline_session()) {
+            comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
+        }
+        vibes_short_pulse();
+        return;
+    } else if (s_app_state == 5 && (comm_service_is_local_offline_session() || comm_service_is_offline())) {
+        // オフライン終了確認中: UPで保存確定 -> RESULT(6)へ遷移してAndroid同期を開始
+        comm_service_save_local_offline_session();
+        s_app_state = 6;
+        s_is_paused = true;
+        update_ui_state();
+        vibes_short_pulse();
+        return;
+    }
+#endif
 
     comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
     vibes_short_pulse();
@@ -339,13 +390,25 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
     if (s_ignore_single_click) return;
 
     if (s_is_discard_confirm) {
+#if IRON_OFFLINE_BUFFER_ENABLED
+        if (comm_service_is_local_offline_session() || comm_service_is_offline()) {
+            // オフライン破棄確定: ローカル一時データとバッファを完全に消去してIDLEへ戻る
+            comm_service_discard_local_offline_session();
+            s_is_discard_confirm = false;
+            s_app_state = 0;
+            s_is_paused = true;
+            update_ui_state();
+            vibes_short_pulse();
+            return;
+        }
+#endif
         comm_service_send_button_event(EVENT_BUTTON_DOWN_CLICK);
         vibes_short_pulse();
         return;
     }
 
     if (s_app_state == 3) {
-        if (comm_service_is_offline()) {
+        if (comm_service_is_offline() || comm_service_is_local_offline_session()) {
             ui_offline_cycle_mid_page();
             update_ui_state();
             vibes_short_pulse();
@@ -367,6 +430,30 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
         }
         return;
     }
+
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (s_app_state == 4 && (comm_service_is_local_offline_session() || comm_service_is_offline())) {
+        // オフライン一時停止中: SELECTで終了確認(FINISHED=5)へ
+        comm_service_finish_local_offline_session();
+        s_app_state = 5;
+        s_is_paused = true;
+        update_ui_state();
+        if (!comm_service_is_local_offline_session()) {
+            comm_service_send_button_event(EVENT_BUTTON_SELECT_CLICK);
+        }
+        vibes_short_pulse();
+        return;
+    }
+    if (s_app_state == 6 && (comm_service_is_local_offline_session() || comm_service_is_offline() || comm_service_has_completed_offline_session())) {
+        // オフラインRESULT画面: SELECTでIDLE(0)へ戻る（未送信バッファは保持し次回接続時に同期）
+        s_app_state = 0;
+        s_is_paused = true;
+        comm_service_reset_elapsed_seconds();
+        update_ui_state();
+        vibes_short_pulse();
+        return;
+    }
+#endif
 
     if (s_app_state <= 2) {
         ui_intermediate_menu_create(s_main_window, s_action_bar, s_current_main_bg, s_current_main_fg);
@@ -560,10 +647,31 @@ static void graph_layer_update_callback(Layer *layer, GContext *ctx) {
 }
 
 #if IRON_OFFLINE_BUFFER_ENABLED
-static void bt_hazard_layer_update_callback(Layer *layer, GContext *ctx) {
+static bool has_unsent_telemetry_for_hazard(void) {
+    return comm_service_has_pending_telemetry() ||
+           (s_app_state == 0 && comm_service_get_buffered_seconds() > 0);
+}
+
+static bool is_bt_hazard_visible(void) {
+    bool is_offline = comm_service_is_offline() || comm_service_is_local_offline_session();
+    bool has_pending = has_unsent_telemetry_for_hazard();
+    // IDLE(0)時は未送信バッファが残っている場合のみ表示し、
+    // GPSサーチ開始以降(s_app_state >= 1)はオフライン中または同期中に表示する。
+    return has_pending || (s_app_state >= 1 && is_offline);
+}
+
+static bool is_bt_hazard_animating(void) {
     bool is_offline = comm_service_is_offline();
-    bool has_pending = comm_service_has_pending_telemetry();
-    if (!is_offline && !has_pending) return;
+    bool is_local_offline = comm_service_is_local_offline_session();
+    bool has_pending = has_unsent_telemetry_for_hazard();
+    // バッファ同期中、またはワークアウト計測中(非ポーズ)のオフライン記録中はアニメーションする。
+    bool is_syncing = (!is_offline && !is_local_offline && has_pending);
+    bool is_active_offline_recording = (s_app_state == 3 && !s_is_paused && (is_offline || is_local_offline));
+    return is_syncing || is_active_offline_recording;
+}
+
+static void bt_hazard_layer_update_callback(Layer *layer, GContext *ctx) {
+    if (!is_bt_hazard_visible()) return;
 
     GRect b = layer_get_bounds(layer);
     int bar_w = b.size.w;
@@ -583,9 +691,9 @@ static void bt_hazard_layer_update_callback(Layer *layer, GContext *ctx) {
     GColor bright_col = GColorWhite;
 #endif
 
-    // Animate stripe horizontally while actively flushing buffered data over BT;
-    // keep static while disconnected.
-    int phase = (!is_offline && has_pending) ? (int)((time(NULL) * 4) % pitch) : 0;
+    // Animate stripe horizontally while actively flushing buffered data over BT
+    // or actively recording an offline workout; keep static when paused/waiting.
+    int phase = is_bt_hazard_animating() ? (int)((time(NULL) * 4) % pitch) : 0;
 
     graphics_context_set_fill_color(ctx, bright_col);
     graphics_fill_rect(ctx, GRect(0, 0, bar_w, bar_h), 0, GCornerNone);
@@ -777,8 +885,8 @@ static void update_ui_state(void) {
     if (s_graph_layer) layer_set_hidden(s_graph_layer, hide_pickers || s_is_discard_confirm);
     // ActionBar is always kept visible with transparent background in map mode
 
-    // 中段テキストレイヤーの表示制御（BT切断中の計測時はオフライン専用表示のため非表示）
-    bool is_offline_workout = (s_app_state == 3) && comm_service_is_offline();
+    // 中段テキストレイヤーの表示制御（BT切断中・ローカルオフライン計測時はオフライン専用表示のため非表示）
+    bool is_offline_workout = (s_app_state == 3) && (comm_service_is_offline() || comm_service_is_local_offline_session());
     bool hide_mid = hide_pickers || s_is_discard_confirm || is_offline_workout || !graph_data_is_detail_mode(s_app_state);
     if (s_dist_layer) layer_set_hidden(text_layer_get_layer(s_dist_layer), hide_mid);
     if (s_step_layer) layer_set_hidden(text_layer_get_layer(s_step_layer), hide_mid);
@@ -936,8 +1044,8 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
         if (ui_map_is_active()) ui_map_mark_dirty();
     }
 #if IRON_OFFLINE_BUFFER_ENABLED
-    if (!comm_service_is_offline() && comm_service_has_pending_telemetry()) {
-        // バッファ同期中は上端ハザード帯をアニメーション更新
+    if (is_bt_hazard_animating()) {
+        // バッファ同期中またはオフライン記録中は上端ハザード帯をアニメーション更新
         if (s_bt_hazard_layer) layer_mark_dirty(s_bt_hazard_layer);
     }
 #endif
@@ -948,7 +1056,10 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
     }
 
 #if IRON_OFFLINE_BUFFER_ENABLED
-    if (s_app_state == 3 && comm_service_is_offline()) {
+    if (s_app_state == 4 && comm_service_is_local_offline_session()) {
+        comm_service_record_pause_tick();
+    }
+    if (s_app_state == 3 && (comm_service_is_offline() || comm_service_is_local_offline_session())) {
         if (s_mid_bg_layer) layer_mark_dirty(s_mid_bg_layer);
         if (s_graph_layer) layer_mark_dirty(s_graph_layer);
     }

@@ -126,10 +126,105 @@ static time_t s_last_rx_time = 0;
 static int32_t s_local_workout_steps = 0;
 static uint8_t s_latest_live_hr = 0;
 static uint16_t s_telemetry_in_flight_count = 0;
+static bool s_offline_session_in_flight = false;
 static bool s_telemetry_syncing_backlog = false;
 static bool s_peer_supports_telemetry_batch = false;
+static uint8_t s_flush_fail_streak = 0;
 static AppTimer *s_telemetry_flush_timer = NULL;
 static uint8_t s_telemetry_tx_buf[TELEMETRY_BATCH_HEADER_SIZE + TELEMETRY_MAX_SAMPLES_PER_PACKET * sizeof(TelemetrySlot)];
+
+#define OFFLINE_SESSION_PERSIST_MAGIC 0x49524F53u // "IROS"
+#define OFFLINE_SESSION_PACKET_SIZE 22
+#define OFFLINE_SESSION_VERSION 1
+#define OFFLINE_SESSION_STATE_ACTIVE   1
+#define OFFLINE_SESSION_STATE_PAUSED   2
+#define OFFLINE_SESSION_STATE_FINISHED 3
+
+typedef struct __attribute__((__packed__)) {
+    uint32_t magic;
+    uint8_t active;                 // 1 while local offline workout is in progress (ACTIVE/PAUSED/FINISHED)
+    uint8_t completed_pending_sync; // 1 after user saved offline workout and waiting for phone ACK
+    uint8_t activity_type;
+    uint8_t max_hr;
+    uint32_t start_epoch;
+    uint32_t end_epoch;
+    uint32_t active_duration_sec;
+    int32_t total_steps;
+    uint32_t hr_sum;
+    uint32_t hr_count;
+} OfflineSessionMeta;
+
+static OfflineSessionMeta s_offline_meta = {0};
+
+static void persist_offline_session_meta(void) {
+    if (s_offline_meta.active || s_offline_meta.completed_pending_sync) {
+        s_offline_meta.magic = OFFLINE_SESSION_PERSIST_MAGIC;
+        persist_write_data(PK_OFFLINE_SESSION, &s_offline_meta, sizeof(s_offline_meta));
+    } else if (persist_exists(PK_OFFLINE_SESSION)) {
+        persist_delete(PK_OFFLINE_SESSION);
+    }
+}
+
+static void load_offline_session_meta(void) {
+    memset(&s_offline_meta, 0, sizeof(s_offline_meta));
+    if (!persist_exists(PK_OFFLINE_SESSION)) return;
+    OfflineSessionMeta loaded;
+    if (persist_read_data(PK_OFFLINE_SESSION, &loaded, sizeof(loaded)) == (int)sizeof(loaded) &&
+        loaded.magic == OFFLINE_SESSION_PERSIST_MAGIC) {
+        s_offline_meta = loaded;
+    } else {
+        persist_delete(PK_OFFLINE_SESSION);
+    }
+}
+
+static void encode_offline_session_packet(uint8_t out_buf[OFFLINE_SESSION_PACKET_SIZE]) {
+    uint8_t state_code = OFFLINE_SESSION_STATE_FINISHED;
+    if (s_offline_meta.active && !s_offline_meta.completed_pending_sync) {
+        state_code = (s_app_state_ptr && *s_app_state_ptr == 4)
+            ? OFFLINE_SESSION_STATE_PAUSED
+            : OFFLINE_SESSION_STATE_ACTIVE;
+    }
+    uint8_t flags = 0;
+    if (telemetry_buffer_count() > 0) flags |= (1 << 0);
+    uint8_t avg_hr = (s_offline_meta.hr_count > 0)
+        ? (uint8_t)(s_offline_meta.hr_sum / s_offline_meta.hr_count)
+        : 0;
+    uint32_t start_ts = s_offline_meta.start_epoch;
+    uint32_t end_ts = s_offline_meta.end_epoch;
+    uint32_t dur = s_offline_meta.active_duration_sec;
+    uint32_t steps = (s_offline_meta.total_steps > 0) ? (uint32_t)s_offline_meta.total_steps : 0;
+
+    out_buf[0] = OFFLINE_SESSION_VERSION;
+    out_buf[1] = state_code;
+    out_buf[2] = s_offline_meta.activity_type;
+    out_buf[3] = flags;
+    out_buf[4] = (uint8_t)(start_ts & 0xFF);
+    out_buf[5] = (uint8_t)((start_ts >> 8) & 0xFF);
+    out_buf[6] = (uint8_t)((start_ts >> 16) & 0xFF);
+    out_buf[7] = (uint8_t)((start_ts >> 24) & 0xFF);
+    out_buf[8] = (uint8_t)(end_ts & 0xFF);
+    out_buf[9] = (uint8_t)((end_ts >> 8) & 0xFF);
+    out_buf[10] = (uint8_t)((end_ts >> 16) & 0xFF);
+    out_buf[11] = (uint8_t)((end_ts >> 24) & 0xFF);
+    out_buf[12] = (uint8_t)(dur & 0xFF);
+    out_buf[13] = (uint8_t)((dur >> 8) & 0xFF);
+    out_buf[14] = (uint8_t)((dur >> 16) & 0xFF);
+    out_buf[15] = (uint8_t)((dur >> 24) & 0xFF);
+    out_buf[16] = (uint8_t)(steps & 0xFF);
+    out_buf[17] = (uint8_t)((steps >> 8) & 0xFF);
+    out_buf[18] = (uint8_t)((steps >> 16) & 0xFF);
+    out_buf[19] = (uint8_t)((steps >> 24) & 0xFF);
+    out_buf[20] = avg_hr;
+    out_buf[21] = s_offline_meta.max_hr;
+}
+
+static uint32_t next_flush_retry_delay_ms(void) {
+    if (s_flush_fail_streak <= 1) return 3000;
+    if (s_flush_fail_streak == 2) return 5000;
+    if (s_flush_fail_streak == 3) return 10000;
+    if (s_flush_fail_streak == 4) return 20000;
+    return 30000;
+}
 
 static void schedule_telemetry_flush(uint32_t delay_ms);
 static void try_flush_telemetry_internal(void);
@@ -353,10 +448,16 @@ static void schedule_telemetry_flush(uint32_t delay_ms) {
 }
 
 static void try_flush_telemetry_internal(void) {
-    if (!s_peer_supports_telemetry_batch) return;
+    bool has_completed_offline = (s_offline_meta.completed_pending_sync != 0);
+    if (!s_peer_supports_telemetry_batch && !has_completed_offline) return;
     if (!s_bt_connected) return;
-    if (s_telemetry_in_flight_count > 0) return;
-    if (telemetry_buffer_count() == 0) return;
+    if (s_telemetry_in_flight_count > 0 || s_offline_session_in_flight) return;
+    // Do not flush a still-active local offline workout until the user saves/finishes it,
+    // so Android doesn't treat partial chunks as a completed backfill mid-workout.
+    if (s_offline_meta.active && !has_completed_offline) return;
+
+    uint16_t buf_count = telemetry_buffer_count();
+    if (buf_count == 0 && !has_completed_offline) return;
 
     // Priority guard: yield to user button events and active map transfer/display
     if (s_pending_button_event != EVENT_NONE || s_map_transfer_in_progress) {
@@ -369,13 +470,15 @@ static void try_flush_telemetry_internal(void) {
     }
 
     uint16_t slot_count = 0;
-    size_t packet_len = telemetry_buffer_peek_packet(
-        s_telemetry_tx_buf,
-        sizeof(s_telemetry_tx_buf),
-        s_latest_live_hr,
-        &slot_count
-    );
-    if (packet_len == 0 || slot_count == 0) return;
+    size_t packet_len = 0;
+    if (buf_count > 0) {
+        packet_len = telemetry_buffer_peek_packet(
+            s_telemetry_tx_buf,
+            sizeof(s_telemetry_tx_buf),
+            s_latest_live_hr,
+            &slot_count
+        );
+    }
 
     DictionaryIterator *iter;
     AppMessageResult res = app_message_outbox_begin(&iter);
@@ -384,11 +487,29 @@ static void try_flush_telemetry_internal(void) {
         return;
     }
 
-    dict_write_data(iter, MESSAGE_KEY_KEY_TELEMETRY_BATCH, s_telemetry_tx_buf, packet_len);
-    s_telemetry_in_flight_count = slot_count;
+    bool sending_telemetry = (packet_len > 0 && slot_count > 0);
+    if (sending_telemetry) {
+        dict_write_data(iter, MESSAGE_KEY_KEY_TELEMETRY_BATCH, s_telemetry_tx_buf, packet_len);
+    }
+
+    // Attach KEY_OFFLINE_SESSION metadata on the final chunk (or standalone if 0 samples)
+    bool sending_session_meta = has_completed_offline && (!sending_telemetry || slot_count >= buf_count);
+    uint8_t session_buf[OFFLINE_SESSION_PACKET_SIZE];
+    if (sending_session_meta) {
+        encode_offline_session_packet(session_buf);
+        dict_write_data(iter, MESSAGE_KEY_KEY_OFFLINE_SESSION, session_buf, sizeof(session_buf));
+    }
+
+    if (!sending_telemetry && !sending_session_meta) {
+        return;
+    }
+
+    s_telemetry_in_flight_count = sending_telemetry ? slot_count : 0;
+    s_offline_session_in_flight = sending_session_meta;
     res = app_message_outbox_send();
     if (res != APP_MSG_OK) {
         s_telemetry_in_flight_count = 0;
+        s_offline_session_in_flight = false;
         schedule_telemetry_flush(500);
     }
 }
@@ -396,9 +517,12 @@ static void try_flush_telemetry_internal(void) {
 void comm_service_record_health_sample(const HealthMonitorSample *sample) {
     if (!sample) return;
 
+    bool is_local_offline = (s_offline_meta.active != 0);
+
     // Backwards compatibility: if paired with an older companion app that has not
-    // advertised KEY_COMPANION_TYPE, fall back to legacy KEY_HR / KEY_STEPS messages.
-    if (!s_peer_supports_telemetry_batch) {
+    // advertised KEY_COMPANION_TYPE, fall back to legacy KEY_HR / KEY_STEPS messages
+    // unless we are running a local offline workout session.
+    if (!s_peer_supports_telemetry_batch && !is_local_offline) {
         comm_service_send_health_data(
             sample->should_emit_steps,
             sample->should_emit_hr,
@@ -410,6 +534,21 @@ void comm_service_record_health_sample(const HealthMonitorSample *sample) {
 
     s_latest_live_hr = sample->hr;
     telemetry_buffer_push(sample->timestamp, sample->hr, sample->step_delta);
+
+    if (is_local_offline) {
+        s_local_workout_steps += sample->step_delta;
+        s_offline_meta.total_steps = s_local_workout_steps;
+        s_offline_meta.active_duration_sec = s_current_elapsed_seconds;
+        if (sample->hr > 0) {
+            s_offline_meta.hr_sum += sample->hr;
+            s_offline_meta.hr_count++;
+            if (sample->hr > s_offline_meta.max_hr) {
+                s_offline_meta.max_hr = sample->hr;
+            }
+        }
+        s_telemetry_syncing_backlog = true;
+        return;
+    }
 
     // If active workout has received no phone packet for >= 8s, mark link lost
     if (!s_link_lost && s_last_rx_time > 0 && (time(NULL) - s_last_rx_time) >= 8) {
@@ -423,7 +562,7 @@ void comm_service_record_health_sample(const HealthMonitorSample *sample) {
         if (pending > 0) s_telemetry_syncing_backlog = true;
         // Periodically probe if OS still reports BT connected so we recover quickly
         if (s_bt_connected && s_telemetry_in_flight_count == 0 && s_telemetry_flush_timer == NULL) {
-            schedule_telemetry_flush(3000);
+            schedule_telemetry_flush(next_flush_retry_delay_ms());
         }
         return;
     }
@@ -441,15 +580,23 @@ void comm_service_record_health_sample(const HealthMonitorSample *sample) {
     }
 }
 
+void comm_service_record_pause_tick(void) {
+    if (!s_offline_meta.active) return;
+    // Pad 1 empty slot per second while paused in an offline workout so post-resume
+    // sample timestamps remain aligned with wall-clock time.
+    telemetry_buffer_push((uint32_t)time(NULL), 0, 0);
+}
+
 static void bt_connection_handler(bool connected) {
     s_bt_connected = connected;
     if (!connected) {
         s_link_lost = true;
     } else {
         s_link_lost = false;
+        s_flush_fail_streak = 0;
         s_last_rx_time = time(NULL);
         comm_service_request_sync();
-        if (telemetry_buffer_count() > 0) {
+        if (telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) {
             s_telemetry_syncing_backlog = true;
             schedule_telemetry_flush(500);
         }
@@ -468,8 +615,131 @@ bool comm_service_is_offline(void) {
 }
 
 bool comm_service_has_pending_telemetry(void) {
+    if (s_offline_meta.completed_pending_sync) return true;
     return s_telemetry_syncing_backlog &&
            ((telemetry_buffer_count() > 0) || (s_telemetry_in_flight_count > 0));
+}
+
+bool comm_service_is_local_offline_session(void) {
+    return s_offline_meta.active != 0;
+}
+
+bool comm_service_has_completed_offline_session(void) {
+    return s_offline_meta.completed_pending_sync != 0;
+}
+
+void comm_service_start_local_offline_session(ActivityType activity_type) {
+    if (s_telemetry_flush_timer) {
+        app_timer_cancel(s_telemetry_flush_timer);
+        s_telemetry_flush_timer = NULL;
+    }
+    s_telemetry_in_flight_count = 0;
+    s_offline_session_in_flight = false;
+    s_telemetry_syncing_backlog = true;
+    telemetry_buffer_clear();
+    comm_service_reset_elapsed_seconds();
+    s_local_workout_steps = 0;
+    s_latest_live_hr = 0;
+
+    memset(&s_offline_meta, 0, sizeof(s_offline_meta));
+    s_offline_meta.active = 1;
+    s_offline_meta.completed_pending_sync = 0;
+    s_offline_meta.activity_type = (uint8_t)activity_type;
+    s_offline_meta.start_epoch = (uint32_t)time(NULL);
+    s_offline_meta.end_epoch = 0;
+    s_offline_meta.active_duration_sec = 0;
+    persist_offline_session_meta();
+    comm_service_save_session_state();
+}
+
+void comm_service_pause_local_offline_session(void) {
+    if (!s_offline_meta.active) return;
+    s_offline_meta.active_duration_sec = s_current_elapsed_seconds;
+    persist_offline_session_meta();
+}
+
+void comm_service_resume_local_offline_session(void) {
+    if (!s_offline_meta.active) return;
+    persist_offline_session_meta();
+}
+
+void comm_service_finish_local_offline_session(void) {
+    if (!s_offline_meta.active) return;
+    s_offline_meta.active_duration_sec = s_current_elapsed_seconds;
+    s_offline_meta.end_epoch = (uint32_t)time(NULL);
+    persist_offline_session_meta();
+}
+
+void comm_service_save_local_offline_session(void) {
+    if (s_offline_meta.end_epoch == 0) {
+        s_offline_meta.end_epoch = (uint32_t)time(NULL);
+    }
+    if (s_offline_meta.start_epoch == 0) {
+        uint32_t dur = s_current_elapsed_seconds;
+        s_offline_meta.start_epoch = (s_offline_meta.end_epoch > dur) ? (s_offline_meta.end_epoch - dur) : s_offline_meta.end_epoch;
+    }
+    if (s_offline_meta.active_duration_sec == 0) {
+        s_offline_meta.active_duration_sec = s_current_elapsed_seconds;
+    }
+    s_offline_meta.total_steps = s_local_workout_steps;
+    s_offline_meta.active = 0;
+    s_offline_meta.completed_pending_sync = 1;
+    s_telemetry_syncing_backlog = true;
+    s_flush_fail_streak = 0;
+
+    // Populate UI summary buffers for RESULT(6) screen
+    comm_service_format_time_to_buffers(s_offline_meta.active_duration_sec);
+    if (s_dist_buf) {
+        snprintf(s_dist_buf, 16, "OFFLINE");
+        if (s_dist_layer) text_layer_set_text(s_dist_layer, s_dist_buf);
+    }
+    if (s_hr_buf) {
+        uint8_t avg_hr = (s_offline_meta.hr_count > 0)
+            ? (uint8_t)(s_offline_meta.hr_sum / s_offline_meta.hr_count)
+            : 0;
+        if (avg_hr > 0) {
+            snprintf(s_hr_buf, 16, "%u bpm", (unsigned)avg_hr);
+        } else {
+            snprintf(s_hr_buf, 16, "-- bpm");
+        }
+        if (s_hr_layer) text_layer_set_text(s_hr_layer, s_hr_buf);
+    }
+    if (s_step_buf) {
+        snprintf(s_step_buf, 16, "%d stp", (int)s_offline_meta.total_steps);
+        if (s_step_layer) text_layer_set_text(s_step_layer, s_step_buf);
+    }
+
+    // Persist immediately so closing the app never loses the finished workout
+    telemetry_buffer_save_to_persist();
+    persist_offline_session_meta();
+    if (persist_exists(PK_SESSION_STATE)) {
+        persist_delete(PK_SESSION_STATE);
+    }
+
+    // Wake Android companion immediately if BT is connected
+    if (s_bt_connected) {
+        schedule_telemetry_flush(300);
+    }
+}
+
+void comm_service_discard_local_offline_session(void) {
+    if (s_telemetry_flush_timer) {
+        app_timer_cancel(s_telemetry_flush_timer);
+        s_telemetry_flush_timer = NULL;
+    }
+    s_telemetry_in_flight_count = 0;
+    s_offline_session_in_flight = false;
+    s_telemetry_syncing_backlog = false;
+    s_flush_fail_streak = 0;
+    telemetry_buffer_clear();
+    comm_service_reset_elapsed_seconds();
+    s_local_workout_steps = 0;
+    s_latest_live_hr = 0;
+    memset(&s_offline_meta, 0, sizeof(s_offline_meta));
+    persist_offline_session_meta();
+    if (persist_exists(PK_SESSION_STATE)) {
+        persist_delete(PK_SESSION_STATE);
+    }
 }
 
 int32_t comm_service_get_local_workout_steps(void) {
@@ -601,6 +871,15 @@ uint32_t comm_service_get_buffered_seconds(void) { return 0; }
 uint8_t comm_service_get_buffer_interval_sec(void) { return 1; }
 void comm_service_save_session_state(void) {}
 void comm_service_restore_session_state(void) {}
+bool comm_service_is_local_offline_session(void) { return false; }
+bool comm_service_has_completed_offline_session(void) { return false; }
+void comm_service_start_local_offline_session(ActivityType activity_type) { (void)activity_type; }
+void comm_service_pause_local_offline_session(void) {}
+void comm_service_resume_local_offline_session(void) {}
+void comm_service_finish_local_offline_session(void) {}
+void comm_service_save_local_offline_session(void) {}
+void comm_service_discard_local_offline_session(void) {}
+void comm_service_record_pause_tick(void) {}
 #endif
 
 static AppTimer *s_sync_retry_timer = NULL;
@@ -659,10 +938,12 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     bool was_offline = comm_service_is_offline();
     s_bt_connected = true;
     s_link_lost = false;
+    s_flush_fail_streak = 0;
     s_last_rx_time = time(NULL);
     if (was_offline) {
         should_update_ui = true;
-        if (telemetry_buffer_count() > 0 && s_telemetry_in_flight_count == 0) {
+        if ((telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) &&
+            s_telemetry_in_flight_count == 0 && !s_offline_session_in_flight) {
             s_telemetry_syncing_backlog = true;
             schedule_telemetry_flush(300);
         }
@@ -672,6 +953,19 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     // 状態遷移(MESSAGE_KEY_STATE)が含まれている場合は最優先で適用し、
     // 同一パケット内のMESSAGE_KEY_TIME等が新しい状態に基づいて処理されるようにする
     Tuple *t_state = dict_find(iterator, MESSAGE_KEY_STATE);
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (t_state && s_app_state_ptr) {
+        uint8_t prev_state = *s_app_state_ptr;
+        uint8_t new_state = (uint8_t)app_get_int_from_tuple(t_state);
+        // ローカルオフラインセッション進行中、または完了直後のRESULT画面表示中に
+        // Androidが後から起きて IDLE(0) を送ってきた場合は強制リセットしないようガードする
+        bool guard_android_idle = (new_state == 0) &&
+            (s_offline_meta.active || (s_offline_meta.completed_pending_sync && prev_state == 6));
+        if (guard_android_idle) {
+            t_state = NULL;
+        }
+    }
+#endif
     if (t_state && s_app_state_ptr) {
         uint8_t prev_state = *s_app_state_ptr;
         uint8_t new_state = (uint8_t)app_get_int_from_tuple(t_state);
@@ -935,11 +1229,25 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
     bool was_offline = comm_service_is_offline();
     s_bt_connected = true;
     s_link_lost = false;
+    s_flush_fail_streak = 0;
     s_last_rx_time = time(NULL);
+    bool handled_batch = false;
     if (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH)) {
         telemetry_buffer_consume(s_telemetry_in_flight_count);
         s_telemetry_in_flight_count = 0;
-        if (telemetry_buffer_count() > 0 && s_bt_connected) {
+        handled_batch = true;
+    }
+    if (s_offline_session_in_flight && iterator && dict_find(iterator, MESSAGE_KEY_KEY_OFFLINE_SESSION)) {
+        s_offline_session_in_flight = false;
+        handled_batch = true;
+        if (telemetry_buffer_count() == 0 && s_offline_meta.completed_pending_sync) {
+            s_offline_meta.completed_pending_sync = 0;
+            s_offline_meta.active = 0;
+            persist_offline_session_meta();
+        }
+    }
+    if (handled_batch) {
+        if ((telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) && s_bt_connected) {
             // Pace consecutive backfill chunks (200ms) so UI/button/stats traffic stays responsive
             schedule_telemetry_flush(200);
         } else {
@@ -974,13 +1282,17 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
             s_ui_update_cb();
         }
     }
-    if (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH)) {
-        // Keep buffered data intact for retry when connection recovers
+    bool failed_telemetry = (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH));
+    bool failed_session = (s_offline_session_in_flight && iterator && dict_find(iterator, MESSAGE_KEY_KEY_OFFLINE_SESSION));
+    if (failed_telemetry || failed_session) {
+        // Keep buffered data & completed offline meta intact for retry when connection recovers
         s_telemetry_in_flight_count = 0;
-        if (telemetry_buffer_count() > 0) {
+        s_offline_session_in_flight = false;
+        if (s_flush_fail_streak < 10) s_flush_fail_streak++;
+        if (telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) {
             s_telemetry_syncing_backlog = true;
             if (s_bt_connected) {
-                schedule_telemetry_flush(3000);
+                schedule_telemetry_flush(next_flush_retry_delay_ms());
             }
         }
     }
@@ -1000,8 +1312,10 @@ void comm_service_init(CommServiceUIUpdateCallback ui_update_cb, CommServiceGrap
     s_graph_dirty_cb = graph_dirty_cb;
 #if IRON_OFFLINE_BUFFER_ENABLED
     telemetry_buffer_init();
+    load_offline_session_meta();
     s_bt_connected = connection_service_peek_pebble_app_connection();
     s_link_lost = !s_bt_connected;
+    s_flush_fail_streak = 0;
     s_last_rx_time = s_bt_connected ? time(NULL) : 0;
     connection_service_subscribe((ConnectionHandlers) {
         .pebble_app_connection_handler = bt_connection_handler
@@ -1016,7 +1330,7 @@ void comm_service_init(CommServiceUIUpdateCallback ui_update_cb, CommServiceGrap
     app_message_open(1024, 256);
 #endif
 #if IRON_OFFLINE_BUFFER_ENABLED
-    if (telemetry_buffer_count() > 0) {
+    if (telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) {
         s_telemetry_syncing_backlog = true;
         if (s_bt_connected) {
             schedule_telemetry_flush(600);
@@ -1034,6 +1348,8 @@ void comm_service_deinit(void) {
         s_telemetry_flush_timer = NULL;
     }
     s_telemetry_in_flight_count = 0;
+    s_offline_session_in_flight = false;
+    persist_offline_session_meta();
     telemetry_buffer_deinit();
 #endif
     if (s_button_retry_timer) {

@@ -268,8 +268,8 @@ void ui_graph_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, 
     graphics_context_set_text_color(ctx, fg_color);
 
 #if IRON_OFFLINE_BUFFER_ENABLED
-    // BT切断中（計測時）は下段をバッファ蓄積時間の固定数値表示に切り替え
-    if (app_state == 3 && comm_service_is_offline()) {
+    // BT切断中・ローカルオフライン計測時は下段をバッファ蓄積時間の固定数値表示に切り替え
+    if (app_state == 3 && (comm_service_is_offline() || comm_service_is_local_offline_session())) {
         MetricPageData buf_page;
         build_offline_lower_buffer_page(&buf_page);
         ui_metric_render_page(ctx, GRect(0, 0, active_w, b.size.h), &buf_page, false, GColorBlack, fg_color, wt);
@@ -498,8 +498,8 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     }
 
 #if IRON_OFFLINE_BUFFER_ENABLED
-    // BT切断中（計測時）は中段をPebbleローカル計測値（HEART / STEPS / CLOCK）に切り替え
-    if (is_active && comm_service_is_offline()) {
+    // BT切断中・ローカルオフライン計測時は中段をPebbleローカル計測値（HEART / STEPS / CLOCK）に切り替え
+    if (is_active && (comm_service_is_offline() || comm_service_is_local_offline_session())) {
         MetricPageData offline_page;
         build_offline_mid_page(&offline_page);
         ui_metric_render_page(ctx, GRect(0, upper_h, active_w, mid_h), &offline_page, true, main_bg, main_fg, wt);

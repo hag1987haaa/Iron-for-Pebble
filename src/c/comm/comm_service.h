@@ -48,3 +48,13 @@ uint32_t comm_service_get_buffered_seconds(void);
 uint8_t comm_service_get_buffer_interval_sec(void);
 void comm_service_save_session_state(void);
 void comm_service_restore_session_state(void);
+
+bool comm_service_is_local_offline_session(void);
+bool comm_service_has_completed_offline_session(void);
+void comm_service_start_local_offline_session(ActivityType activity_type);
+void comm_service_pause_local_offline_session(void);
+void comm_service_resume_local_offline_session(void);
+void comm_service_finish_local_offline_session(void);
+void comm_service_save_local_offline_session(void);
+void comm_service_discard_local_offline_session(void);
+void comm_service_record_pause_tick(void);

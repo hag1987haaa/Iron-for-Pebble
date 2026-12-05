@@ -1,4 +1,5 @@
 #include "ui_marquee.h"
+#include "../comm/comm_service.h"
 
 static Window *s_window = NULL;
 static ActionBarLayer *s_action_bar = NULL;
@@ -12,6 +13,7 @@ static bool s_is_marquee_visible = false;
 static bool s_is_custom_marquee = false;
 static GColor s_current_fg, s_current_bg;
 static uint8_t s_current_app_state = 0;
+static const char *s_current_state_msg = NULL;
 
 static void marquee_timer_callback(void *context);
 static void create_marquee_layers(void);
@@ -291,8 +293,36 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
         return;
     }
 
-    // すでに同じ app_state のマーキーが再生中（または次周回待ち）なら中断せず流し切る
-    if (s_current_app_state == app_state && (s_marquee_anim != NULL || s_marquee_timer != NULL)) {
+    static const char * const s_state_msgs[7] = {
+        "PRESS [UP] TO START...",
+        "SEARCHING GPS ...",
+        "READY TO START !",
+        NULL,
+        NULL,
+        "FINISH? [UP] SAVE [DOWN] DISCARD",
+        "SAVED ! PRESS SELECT TO RESET"
+    };
+
+    const char *msg = (app_state < 7) ? s_state_msgs[app_state] : NULL;
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (app_state == 1 && comm_service_is_offline()) {
+        if (comm_service_has_completed_offline_session()) {
+            msg = "UNSENT DATA ! SYNC FIRST";
+        } else {
+            msg = "NO PHONE ! [UP] START NO GPS";
+        }
+    } else if (app_state == 6 && comm_service_has_completed_offline_session()) {
+        if (comm_service_is_offline()) {
+            msg = "SAVED ! SYNC ON RECONNECT";
+        } else {
+            msg = "SYNCING TO PHONE ...";
+        }
+    }
+#endif
+
+    // すでに同じ app_state かつ同じ文言のマーキーが再生中（または次周回待ち）なら中断せず流し切る
+    if (s_current_app_state == app_state && s_current_state_msg == msg &&
+        (s_marquee_anim != NULL || s_marquee_timer != NULL)) {
         s_current_fg = fg_color;
         s_current_bg = bg_color;
         if (s_msg_layer) text_layer_set_text_color(s_msg_layer, s_current_fg);
@@ -303,23 +333,14 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
     s_current_fg = fg_color;
     s_current_bg = bg_color;
     s_current_app_state = app_state;
+    s_current_state_msg = msg;
 
     if (s_current_app_state == 3 || s_current_app_state == 4) {
         ui_marquee_destroy();
         return;
     }
 
-    static const char * const s_state_msgs[7] = {
-        "PRESS [UP] TO START...",
-        "SEARCHING GPS ...",
-        "READY TO START !",
-        NULL,
-        NULL,
-        "FINISH? [UP] SAVE [DOWN] DISCARD",
-        "SAVED ! PRESS SELECT TO RESET"
-    };
-    if (s_current_app_state >= 7 || !s_state_msgs[s_current_app_state]) return;
-    const char *msg = s_state_msgs[s_current_app_state];
+    if (!msg) return;
 
     ui_marquee_stop();
     show_marquee_layers();
