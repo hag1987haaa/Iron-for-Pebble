@@ -649,7 +649,7 @@ static void graph_layer_update_callback(Layer *layer, GContext *ctx) {
 #if IRON_OFFLINE_BUFFER_ENABLED
 static bool has_unsent_telemetry_for_hazard(void) {
     return comm_service_has_pending_telemetry() ||
-           (s_app_state == 0 && comm_service_get_buffered_seconds() > 0);
+           (s_app_state == 0 && comm_service_get_buffered_seconds() >= 15);
 }
 
 static bool is_bt_hazard_visible(void) {

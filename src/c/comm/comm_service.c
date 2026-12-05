@@ -568,7 +568,7 @@ void comm_service_record_health_sample(const HealthMonitorSample *sample) {
     }
 
     if (pending == 0) return;
-    if (pending > 5) {
+    if (pending >= 15) {
         s_telemetry_syncing_backlog = true;
     }
 
@@ -1030,6 +1030,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
             }
 #if IRON_OFFLINE_BUFFER_ENABLED
             else if (new_state == 3) {
+                s_last_rx_time = time(NULL);
                 if (prev_state == 0 || prev_state == 1 || prev_state == 2) {
                     uint32_t end_ts = telemetry_buffer_get_end_ts();
                     uint32_t now_ts = (uint32_t)time(NULL);
@@ -1044,8 +1045,18 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
                     }
                 }
                 comm_service_save_session_state();
-            } else if (persist_exists(PK_SESSION_STATE)) {
-                persist_delete(PK_SESSION_STATE);
+            } else {
+                if (persist_exists(PK_SESSION_STATE)) {
+                    persist_delete(PK_SESSION_STATE);
+                }
+                // オンライン一時停止・終了時に残っている数秒分の通常バッファは、
+                // ハザード帯を出さずにバックグラウンドで静かに送信する
+                if ((new_state == 4 || new_state == 5) &&
+                    s_bt_connected && !s_link_lost &&
+                    telemetry_buffer_count() > 0 &&
+                    s_telemetry_in_flight_count == 0 && s_telemetry_flush_timer == NULL) {
+                    schedule_telemetry_flush(300);
+                }
             }
 #endif
             should_update_ui = true;
@@ -1320,10 +1331,16 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
     APP_LOG(APP_LOG_LEVEL_WARNING, "Outbox send failed: %d", (int)reason);
 #if IRON_OFFLINE_BUFFER_ENABLED
     if (reason == APP_MSG_NOT_CONNECTED || reason == APP_MSG_SEND_TIMEOUT || reason == APP_MSG_SEND_REJECTED) {
-        bool was_offline = comm_service_is_offline();
-        s_link_lost = true;
-        if (!was_offline && s_ui_update_cb) {
-            s_ui_update_cb();
+        if (s_flush_fail_streak < 10) s_flush_fail_streak++;
+        bool in_online_workout = (s_app_state_ptr && *s_app_state_ptr >= 3 && !s_offline_meta.active);
+        // オンライン計測中・一時停止中の一瞬の通信衝突(1回のタイムアウト)でハザード帯がチラつくのを防ぐ
+        bool should_mark_lost = (reason == APP_MSG_NOT_CONNECTED) || !in_online_workout || (s_flush_fail_streak >= 2);
+        if (should_mark_lost) {
+            bool was_offline = comm_service_is_offline();
+            s_link_lost = true;
+            if (!was_offline && s_ui_update_cb) {
+                s_ui_update_cb();
+            }
         }
     }
     bool failed_telemetry = (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH));
@@ -1332,9 +1349,10 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
         // Keep buffered data & completed offline meta intact for retry when connection recovers
         s_telemetry_in_flight_count = 0;
         s_offline_session_in_flight = false;
-        if (s_flush_fail_streak < 10) s_flush_fail_streak++;
         if (telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) {
-            s_telemetry_syncing_backlog = true;
+            if (telemetry_buffer_count() >= 15 || s_offline_meta.completed_pending_sync || s_link_lost) {
+                s_telemetry_syncing_backlog = true;
+            }
             if (s_bt_connected) {
                 schedule_telemetry_flush(next_flush_retry_delay_ms());
             }
