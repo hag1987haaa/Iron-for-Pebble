@@ -130,6 +130,7 @@ static bool s_offline_session_in_flight = false;
 static bool s_telemetry_syncing_backlog = false;
 static bool s_peer_supports_telemetry_batch = false;
 static uint8_t s_flush_fail_streak = 0;
+static time_t s_last_attach_probe_ts = 0;
 static AppTimer *s_telemetry_flush_timer = NULL;
 static uint8_t s_telemetry_tx_buf[TELEMETRY_BATCH_HEADER_SIZE + TELEMETRY_MAX_SAMPLES_PER_PACKET * sizeof(TelemetrySlot)];
 
@@ -447,14 +448,43 @@ static void schedule_telemetry_flush(uint32_t delay_ms) {
     s_telemetry_flush_timer = app_timer_register(delay_ms, telemetry_flush_timer_callback, NULL);
 }
 
-static void try_flush_telemetry_internal(void) {
-    bool has_completed_offline = (s_offline_meta.completed_pending_sync != 0);
-    if (!s_peer_supports_telemetry_batch && !has_completed_offline) return;
+static void try_send_offline_attach_probe(void) {
+    if (!s_offline_meta.active || s_offline_meta.completed_pending_sync) return;
     if (!s_bt_connected) return;
     if (s_telemetry_in_flight_count > 0 || s_offline_session_in_flight) return;
-    // Do not flush a still-active local offline workout until the user saves/finishes it,
-    // so Android doesn't treat partial chunks as a completed backfill mid-workout.
-    if (s_offline_meta.active && !has_completed_offline) return;
+    if (s_pending_button_event != EVENT_NONE || s_map_transfer_in_progress) return;
+
+    s_offline_meta.active_duration_sec = s_current_elapsed_seconds;
+    s_offline_meta.total_steps = s_local_workout_steps;
+
+    DictionaryIterator *iter;
+    AppMessageResult res = app_message_outbox_begin(&iter);
+    if (res != APP_MSG_OK) return;
+
+    uint8_t session_buf[OFFLINE_SESSION_PACKET_SIZE];
+    encode_offline_session_packet(session_buf);
+    dict_write_data(iter, MESSAGE_KEY_KEY_OFFLINE_SESSION, session_buf, sizeof(session_buf));
+
+    s_offline_session_in_flight = true;
+    s_last_attach_probe_ts = time(NULL);
+    res = app_message_outbox_send();
+    if (res != APP_MSG_OK) {
+        s_offline_session_in_flight = false;
+    }
+}
+
+static void try_flush_telemetry_internal(void) {
+    bool has_completed_offline = (s_offline_meta.completed_pending_sync != 0);
+    if (!s_bt_connected) return;
+    if (s_telemetry_in_flight_count > 0 || s_offline_session_in_flight) return;
+    // While a local offline workout is still active, send a lightweight attach probe
+    // (KEY_OFFLINE_SESSION with ACTIVE/PAUSED) so Android can wake up and attach mid-workout
+    // instead of flushing raw telemetry chunks prematurely.
+    if (s_offline_meta.active && !has_completed_offline) {
+        try_send_offline_attach_probe();
+        return;
+    }
+    if (!s_peer_supports_telemetry_batch && !has_completed_offline) return;
 
     uint16_t buf_count = telemetry_buffer_count();
     if (buf_count == 0 && !has_completed_offline) return;
@@ -547,6 +577,12 @@ void comm_service_record_health_sample(const HealthMonitorSample *sample) {
             }
         }
         s_telemetry_syncing_backlog = true;
+        // If BT is connected while running a local offline workout, periodically probe Android
+        // (every 15s) to wake it up and attach mid-workout.
+        if (s_bt_connected && s_telemetry_in_flight_count == 0 && !s_offline_session_in_flight &&
+            (time(NULL) - s_last_attach_probe_ts) >= 15) {
+            try_send_offline_attach_probe();
+        }
         return;
     }
 
@@ -594,9 +630,12 @@ static void bt_connection_handler(bool connected) {
     } else {
         s_link_lost = false;
         s_flush_fail_streak = 0;
+        s_last_attach_probe_ts = 0;
         s_last_rx_time = time(NULL);
         comm_service_request_sync();
-        if (telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) {
+        if (s_offline_meta.active && !s_offline_meta.completed_pending_sync) {
+            schedule_telemetry_flush(600);
+        } else if (telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) {
             s_telemetry_syncing_backlog = true;
             schedule_telemetry_flush(500);
         }
@@ -1003,6 +1042,18 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
             (s_offline_meta.active || (s_offline_meta.completed_pending_sync && prev_state == 6));
         if (guard_android_idle) {
             t_state = NULL;
+        } else if (s_offline_meta.active && !s_offline_meta.completed_pending_sync &&
+                   (new_state == 3 || new_state == 4)) {
+            // Android側が途中合流(Attach)に成功して ACTIVE(3) / PAUSED(4) を返してきた!
+            // ローカル単独モードを解除し、前半の心拍・歩数バッファをオンライン同期で流し込む
+            s_offline_meta.active = 0;
+            persist_offline_session_meta();
+            s_peer_supports_telemetry_batch = true;
+            if (telemetry_buffer_count() > 0 && s_telemetry_in_flight_count == 0) {
+                s_telemetry_syncing_backlog = true;
+                schedule_telemetry_flush(300);
+            }
+            should_update_ui = true;
         }
     }
 #endif
