@@ -1,8 +1,9 @@
 #include "health_monitor.h"
+#include "../app_state.h"
 #include <stdlib.h>
 
 static bool s_has_hr_sensor = false;
-static int32_t s_hr_interval_setting = 0;
+static int32_t s_hr_interval_setting = 1;
 
 #if defined(PBL_HEALTH)
 static int s_current_hr = 0;
@@ -19,6 +20,15 @@ void health_monitor_init(void) {
     time_t now = time(NULL);
     s_has_hr_sensor = (health_service_metric_accessible(HealthMetricHeartRateBPM, now, now)
                        & HealthServiceAccessibilityMaskAvailable) != 0;
+    if (s_has_hr_sensor) {
+        if (persist_exists(PK_HR_INTERVAL)) {
+            s_hr_interval_setting = persist_read_int(PK_HR_INTERVAL);
+        } else {
+            s_hr_interval_setting = 1;
+        }
+    } else {
+        s_hr_interval_setting = 0;
+    }
     s_current_hr = 0;
     s_seconds_counter = 0;
     s_last_sent_hr = 0;
@@ -49,6 +59,7 @@ void health_monitor_set_hr_interval(int32_t interval) {
 #if defined(PBL_HEALTH)
     if (s_has_hr_sensor) {
         s_hr_interval_setting = interval;
+        persist_write_int(PK_HR_INTERVAL, interval);
     }
 #else
     (void)interval;
