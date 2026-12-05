@@ -305,11 +305,15 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
 
     const char *msg = (app_state < 7) ? s_state_msgs[app_state] : NULL;
 #if IRON_OFFLINE_BUFFER_ENABLED
-    if (app_state == 1 && comm_service_is_offline()) {
-        if (comm_service_has_completed_offline_session()) {
-            msg = "UNSENT DATA ! SYNC FIRST";
-        } else {
-            msg = "NO PHONE ! [UP] START NO GPS";
+    if (app_state == 1) {
+        if (comm_service_is_waking_phone()) {
+            msg = "WAKING PHONE ...";
+        } else if (comm_service_is_offline()) {
+            if (comm_service_has_completed_offline_session()) {
+                msg = "UNSENT DATA ! SYNC FIRST";
+            } else {
+                msg = "NO PHONE ! [UP] START NO GPS";
+            }
         }
     } else if (app_state == 6 && comm_service_has_completed_offline_session()) {
         if (comm_service_is_offline()) {

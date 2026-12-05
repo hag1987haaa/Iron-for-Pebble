@@ -131,6 +131,9 @@ static bool s_telemetry_syncing_backlog = false;
 static bool s_peer_supports_telemetry_batch = false;
 static uint8_t s_flush_fail_streak = 0;
 static time_t s_last_attach_probe_ts = 0;
+static bool s_waking_phone = false;
+static uint8_t s_wake_attempts = 0;
+static AppTimer *s_wake_timer = NULL;
 static AppTimer *s_telemetry_flush_timer = NULL;
 static uint8_t s_telemetry_tx_buf[TELEMETRY_BATCH_HEADER_SIZE + TELEMETRY_MAX_SAMPLES_PER_PACKET * sizeof(TelemetrySlot)];
 
@@ -626,6 +629,7 @@ void comm_service_record_pause_tick(void) {
 static void bt_connection_handler(bool connected) {
     s_bt_connected = connected;
     if (!connected) {
+        comm_service_cancel_phone_wakeup();
         s_link_lost = true;
     } else {
         s_link_lost = false;
@@ -781,6 +785,54 @@ void comm_service_discard_local_offline_session(void) {
     }
 }
 
+static void phone_wake_timer_callback(void *context) {
+    s_wake_timer = NULL;
+    if (!s_waking_phone) return;
+    if (!s_bt_connected || !s_app_state_ptr || *s_app_state_ptr != 1) {
+        s_waking_phone = false;
+        s_wake_attempts = 0;
+        if (s_ui_update_cb) s_ui_update_cb();
+        return;
+    }
+    if (s_wake_attempts < 3) {
+        s_wake_attempts++;
+        comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
+        s_wake_timer = app_timer_register(2000, phone_wake_timer_callback, NULL);
+    } else {
+        // 3 knocks (~6s) with no response from Android -> unlock offline start
+        s_waking_phone = false;
+        s_wake_attempts = 0;
+        s_link_lost = true;
+        if (s_ui_update_cb) s_ui_update_cb();
+    }
+}
+
+void comm_service_begin_phone_wakeup(void) {
+    comm_service_cancel_phone_wakeup();
+    if (!s_bt_connected) {
+        // BT physically disconnected -> no phone nearby, allow immediate offline start
+        s_link_lost = true;
+        return;
+    }
+    // BT is connected: prioritize waking Android (up to 3 knocks @ 2s interval)
+    s_waking_phone = true;
+    s_wake_attempts = 1;
+    s_wake_timer = app_timer_register(2000, phone_wake_timer_callback, NULL);
+}
+
+void comm_service_cancel_phone_wakeup(void) {
+    if (s_wake_timer) {
+        app_timer_cancel(s_wake_timer);
+        s_wake_timer = NULL;
+    }
+    s_waking_phone = false;
+    s_wake_attempts = 0;
+}
+
+bool comm_service_is_waking_phone(void) {
+    return s_waking_phone;
+}
+
 int32_t comm_service_get_local_workout_steps(void) {
     return s_local_workout_steps;
 }
@@ -919,6 +971,9 @@ void comm_service_finish_local_offline_session(void) {}
 void comm_service_save_local_offline_session(void) {}
 void comm_service_discard_local_offline_session(void) {}
 void comm_service_record_pause_tick(void) {}
+void comm_service_begin_phone_wakeup(void) {}
+void comm_service_cancel_phone_wakeup(void) {}
+bool comm_service_is_waking_phone(void) { return false; }
 #endif
 
 static AppTimer *s_sync_retry_timer = NULL;
@@ -1015,11 +1070,13 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
 
 #if IRON_OFFLINE_BUFFER_ENABLED
     bool was_offline = comm_service_is_offline();
+    bool was_waking = s_waking_phone;
+    comm_service_cancel_phone_wakeup();
     s_bt_connected = true;
     s_link_lost = false;
     s_flush_fail_streak = 0;
     s_last_rx_time = time(NULL);
-    if (was_offline) {
+    if (was_offline || was_waking) {
         should_update_ui = true;
         if ((telemetry_buffer_count() > 0 || s_offline_meta.completed_pending_sync) &&
             s_telemetry_in_flight_count == 0 && !s_offline_session_in_flight) {
@@ -1456,6 +1513,7 @@ void comm_service_init(CommServiceUIUpdateCallback ui_update_cb, CommServiceGrap
 void comm_service_deinit(void) {
     cancel_vibe_chain();
 #if IRON_OFFLINE_BUFFER_ENABLED
+    comm_service_cancel_phone_wakeup();
     connection_service_unsubscribe();
     if (s_telemetry_flush_timer) {
         app_timer_cancel(s_telemetry_flush_timer);

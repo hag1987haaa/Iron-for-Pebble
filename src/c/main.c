@@ -275,11 +275,19 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
 
     if (s_app_state == 0) {
         // IDLE時にUPを押したら即座に状態1(SEARCHING GPS...)へ楽観的UI更新
+        // BT接続中ならまずAndroid起動を最優先（最大3回ノック）する
         s_app_state = 1;
         s_is_paused = true;
+        comm_service_begin_phone_wakeup();
         update_ui_state();
     } else if (s_app_state == 1) {
 #if IRON_OFFLINE_BUFFER_ENABLED
+        if (comm_service_is_waking_phone()) {
+            // Android起動試行中はオフラインに倒さず、もう一度Androidを叩き起こす
+            comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
+            vibes_short_pulse();
+            return;
+        }
         if (comm_service_is_offline()) {
             if (comm_service_has_completed_offline_session()) {
                 // 未送信の完了済みオフライン記録が1件残っている間は上書きを防止
@@ -659,6 +667,10 @@ static bool has_unsent_telemetry_for_hazard(void) {
 static bool is_bt_hazard_visible(void) {
     bool is_offline = comm_service_is_offline() || comm_service_is_local_offline_session();
     bool has_pending = has_unsent_telemetry_for_hazard();
+    // Android起動試行中(WAKING PHONE)はハザード帯を出さずに起動を優先する
+    if (s_app_state == 1 && comm_service_is_waking_phone()) {
+        return has_pending;
+    }
     // IDLE(0)時は未送信バッファが残っている場合のみ表示し、
     // GPSサーチ開始以降(s_app_state >= 1)はオフライン中または同期中に表示する。
     return has_pending || (s_app_state >= 1 && is_offline);

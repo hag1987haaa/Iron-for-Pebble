@@ -60,3 +60,6 @@ void comm_service_finish_local_offline_session(void);
 void comm_service_save_local_offline_session(void);
 void comm_service_discard_local_offline_session(void);
 void comm_service_record_pause_tick(void);
+void comm_service_begin_phone_wakeup(void);
+void comm_service_cancel_phone_wakeup(void);
+bool comm_service_is_waking_phone(void);
