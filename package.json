@@ -52,7 +52,8 @@
             "KEY_COMPANION_TYPE": 10027,
             "KEY_ACTIVITIES_DATA": 10028,
             "KEY_TELEMETRY_BATCH": 10029,
-            "KEY_OFFLINE_SESSION": 10030
+            "KEY_OFFLINE_SESSION": 10030,
+            "KEY_WATCH_BATTERY": 10031
         },
         "projectType": "native",
         "resources": {
