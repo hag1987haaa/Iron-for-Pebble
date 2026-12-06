@@ -1450,14 +1450,23 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
             }
         }
     }
-    // If UP button timed out while waking a sleeping Android app, retry cleanly now that the outbox is free
+    // If UP button failed/NACKed while waking a sleeping or freshly-updated Android app,
+    // retry up to 4 times spaced 1.5s apart so rapid NACKs from CoreApp don't burn through
+    // all attempts in < 1 second before CoreApp finishes rebinding.
+    bool scheduled_spaced_wake_retry = false;
     if (s_waking_phone && !s_wake_up_acked && s_bt_connected &&
         s_app_state_ptr && *s_app_state_ptr == 1 &&
         iterator && dict_find(iterator, MESSAGE_KEY_KEY_EVENT)) {
-        if (s_wake_attempts < 3) {
+        if (s_wake_attempts < 4) {
             s_wake_attempts++;
             s_pending_button_event = EVENT_BUTTON_UP_CLICK;
             s_pending_button_retry_count = 0;
+            if (s_button_retry_timer) {
+                app_timer_cancel(s_button_retry_timer);
+                s_button_retry_timer = NULL;
+            }
+            s_button_retry_timer = app_timer_register(1500, button_retry_timer_callback, NULL);
+            scheduled_spaced_wake_retry = true;
         }
     }
     bool failed_telemetry = (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH));
@@ -1476,7 +1485,11 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
         }
     }
 #endif
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (!scheduled_spaced_wake_retry && s_pending_button_event != EVENT_NONE && s_pending_button_retry_count < 40) {
+#else
     if (s_pending_button_event != EVENT_NONE && s_pending_button_retry_count < 40) {
+#endif
         s_pending_button_retry_count++;
         if (s_button_retry_timer) {
             app_timer_cancel(s_button_retry_timer);
