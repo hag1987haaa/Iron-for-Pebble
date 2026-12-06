@@ -132,6 +132,7 @@ static bool s_peer_supports_telemetry_batch = false;
 static uint8_t s_flush_fail_streak = 0;
 static time_t s_last_attach_probe_ts = 0;
 static bool s_waking_phone = false;
+static bool s_wake_up_acked = false;
 static uint8_t s_wake_attempts = 0;
 static AppTimer *s_wake_timer = NULL;
 static AppTimer *s_telemetry_flush_timer = NULL;
@@ -356,13 +357,13 @@ static void send_pending_button_event_internal(void) {
         }
     }
 
-    if (s_pending_button_retry_count < 10) {
+    if (s_pending_button_retry_count < 40) {
         s_pending_button_retry_count++;
         if (s_button_retry_timer) {
             app_timer_cancel(s_button_retry_timer);
             s_button_retry_timer = NULL;
         }
-        s_button_retry_timer = app_timer_register(150, button_retry_timer_callback, NULL);
+        s_button_retry_timer = app_timer_register(200, button_retry_timer_callback, NULL);
     } else {
         s_pending_button_event = EVENT_NONE;
         s_pending_button_retry_count = 0;
@@ -788,23 +789,14 @@ void comm_service_discard_local_offline_session(void) {
 static void phone_wake_timer_callback(void *context) {
     s_wake_timer = NULL;
     if (!s_waking_phone) return;
-    if (!s_bt_connected || !s_app_state_ptr || *s_app_state_ptr != 1) {
-        s_waking_phone = false;
-        s_wake_attempts = 0;
-        if (s_ui_update_cb) s_ui_update_cb();
-        return;
-    }
-    if (s_wake_attempts < 3) {
-        s_wake_attempts++;
-        comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
-        s_wake_timer = app_timer_register(2000, phone_wake_timer_callback, NULL);
-    } else {
-        // 3 knocks (~6s) with no response from Android -> unlock offline start
-        s_waking_phone = false;
-        s_wake_attempts = 0;
+    // Overall wakeup deadline (~8s) reached without Android state reply -> unlock offline start
+    s_waking_phone = false;
+    s_wake_up_acked = false;
+    s_wake_attempts = 0;
+    if (s_app_state_ptr && *s_app_state_ptr == 1) {
         s_link_lost = true;
-        if (s_ui_update_cb) s_ui_update_cb();
     }
+    if (s_ui_update_cb) s_ui_update_cb();
 }
 
 void comm_service_begin_phone_wakeup(void) {
@@ -814,10 +806,12 @@ void comm_service_begin_phone_wakeup(void) {
         s_link_lost = true;
         return;
     }
-    // BT is connected: prioritize waking Android (up to 3 knocks @ 2s interval)
+    // BT is connected: prioritize waking Android (up to 3 event retries within 8s deadline,
+    // driven by outbox_failed rather than blind timers so we never collide with the single outbox slot).
     s_waking_phone = true;
+    s_wake_up_acked = false;
     s_wake_attempts = 1;
-    s_wake_timer = app_timer_register(2000, phone_wake_timer_callback, NULL);
+    s_wake_timer = app_timer_register(8000, phone_wake_timer_callback, NULL);
 }
 
 void comm_service_cancel_phone_wakeup(void) {
@@ -826,6 +820,7 @@ void comm_service_cancel_phone_wakeup(void) {
         s_wake_timer = NULL;
     }
     s_waking_phone = false;
+    s_wake_up_acked = false;
     s_wake_attempts = 0;
 }
 
@@ -1429,6 +1424,10 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
     if (was_offline && s_ui_update_cb) {
         s_ui_update_cb();
     }
+    if (s_waking_phone && iterator && dict_find(iterator, MESSAGE_KEY_KEY_EVENT)) {
+        // Initial UP button event reached the phone; do not send duplicate UP events
+        s_wake_up_acked = true;
+    }
 #endif
     if (s_pending_button_event != EVENT_NONE) {
         send_pending_button_event_internal();
@@ -1451,6 +1450,16 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
             }
         }
     }
+    // If UP button timed out while waking a sleeping Android app, retry cleanly now that the outbox is free
+    if (s_waking_phone && !s_wake_up_acked && s_bt_connected &&
+        s_app_state_ptr && *s_app_state_ptr == 1 &&
+        iterator && dict_find(iterator, MESSAGE_KEY_KEY_EVENT)) {
+        if (s_wake_attempts < 3) {
+            s_wake_attempts++;
+            s_pending_button_event = EVENT_BUTTON_UP_CLICK;
+            s_pending_button_retry_count = 0;
+        }
+    }
     bool failed_telemetry = (s_telemetry_in_flight_count > 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_TELEMETRY_BATCH));
     bool failed_session = (s_offline_session_in_flight && iterator && dict_find(iterator, MESSAGE_KEY_KEY_OFFLINE_SESSION));
     if (failed_telemetry || failed_session) {
@@ -1467,13 +1476,13 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
         }
     }
 #endif
-    if (s_pending_button_event != EVENT_NONE && s_pending_button_retry_count < 10) {
+    if (s_pending_button_event != EVENT_NONE && s_pending_button_retry_count < 40) {
         s_pending_button_retry_count++;
         if (s_button_retry_timer) {
             app_timer_cancel(s_button_retry_timer);
             s_button_retry_timer = NULL;
         }
-        s_button_retry_timer = app_timer_register(150, button_retry_timer_callback, NULL);
+        s_button_retry_timer = app_timer_register(200, button_retry_timer_callback, NULL);
     }
 }
 
