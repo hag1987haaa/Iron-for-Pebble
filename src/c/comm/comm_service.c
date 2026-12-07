@@ -135,6 +135,7 @@ static bool s_waking_phone = false;
 static bool s_wake_up_acked = false;
 static uint8_t s_wake_attempts = 0;
 static AppTimer *s_wake_timer = NULL;
+static AppTimer *s_wake_nudge_timer = NULL;
 static AppTimer *s_telemetry_flush_timer = NULL;
 static uint8_t s_telemetry_tx_buf[TELEMETRY_BATCH_HEADER_SIZE + TELEMETRY_MAX_SAMPLES_PER_PACKET * sizeof(TelemetrySlot)];
 
@@ -786,8 +787,20 @@ void comm_service_discard_local_offline_session(void) {
     }
 }
 
+static void wake_nudge_timer_callback(void *context) {
+    s_wake_nudge_timer = NULL;
+    if (!s_waking_phone || !s_bt_connected) return;
+    if (!s_app_state_ptr || *s_app_state_ptr != 1) return;
+    // Transport ACK arrived for UP, but Android hasn't replied with state yet -> send harmless sync nudge
+    comm_service_request_sync();
+}
+
 static void phone_wake_timer_callback(void *context) {
     s_wake_timer = NULL;
+    if (s_wake_nudge_timer) {
+        app_timer_cancel(s_wake_nudge_timer);
+        s_wake_nudge_timer = NULL;
+    }
     if (!s_waking_phone) return;
     // Overall wakeup deadline (~8s) reached without Android state reply -> unlock offline start
     s_waking_phone = false;
@@ -806,8 +819,8 @@ void comm_service_begin_phone_wakeup(void) {
         s_link_lost = true;
         return;
     }
-    // BT is connected: prioritize waking Android (up to 3 event retries within 8s deadline,
-    // driven by outbox_failed rather than blind timers so we never collide with the single outbox slot).
+    // BT is connected: prioritize waking Android with progressive backoff retries
+    // (400/800/1200/1500ms) plus a harmless CMD=5 nudge if transport ACK arrives without state reply.
     s_waking_phone = true;
     s_wake_up_acked = false;
     s_wake_attempts = 1;
@@ -818,6 +831,10 @@ void comm_service_cancel_phone_wakeup(void) {
     if (s_wake_timer) {
         app_timer_cancel(s_wake_timer);
         s_wake_timer = NULL;
+    }
+    if (s_wake_nudge_timer) {
+        app_timer_cancel(s_wake_nudge_timer);
+        s_wake_nudge_timer = NULL;
     }
     s_waking_phone = false;
     s_wake_up_acked = false;
@@ -1425,8 +1442,12 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
         s_ui_update_cb();
     }
     if (s_waking_phone && iterator && dict_find(iterator, MESSAGE_KEY_KEY_EVENT)) {
-        // Initial UP button event reached the phone; do not send duplicate UP events
+        // Initial UP button event reached the phone transport; do not send duplicate UP events,
+        // but schedule a harmless CMD=5 nudge in 2.5s in case Android cold-start drops/delays reply.
         s_wake_up_acked = true;
+        if (!s_wake_nudge_timer) {
+            s_wake_nudge_timer = app_timer_register(2500, wake_nudge_timer_callback, NULL);
+        }
     }
 #endif
     if (s_pending_button_event != EVENT_NONE) {
@@ -1451,13 +1472,17 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
         }
     }
     // If UP button failed/NACKed while waking a sleeping or freshly-updated Android app,
-    // retry up to 4 times spaced 1.5s apart so rapid NACKs from CoreApp don't burn through
-    // all attempts in < 1 second before CoreApp finishes rebinding.
+    // retry up to 4 times with progressive backoff (400/800/1200/1500ms): fast wakeup on
+    // normal sleep while still surviving rapid NACK bursts after app updates.
     bool scheduled_spaced_wake_retry = false;
     if (s_waking_phone && !s_wake_up_acked && s_bt_connected &&
         s_app_state_ptr && *s_app_state_ptr == 1 &&
         iterator && dict_find(iterator, MESSAGE_KEY_KEY_EVENT)) {
-        if (s_wake_attempts < 4) {
+        static const uint32_t WAKE_RETRY_DELAYS_MS[4] = { 400, 800, 1200, 1500 };
+        if (s_wake_attempts < 5) {
+            uint8_t idx = (s_wake_attempts > 0) ? (uint8_t)(s_wake_attempts - 1) : 0;
+            if (idx >= 4) idx = 3;
+            uint32_t delay_ms = WAKE_RETRY_DELAYS_MS[idx];
             s_wake_attempts++;
             s_pending_button_event = EVENT_BUTTON_UP_CLICK;
             s_pending_button_retry_count = 0;
@@ -1465,7 +1490,7 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
                 app_timer_cancel(s_button_retry_timer);
                 s_button_retry_timer = NULL;
             }
-            s_button_retry_timer = app_timer_register(1500, button_retry_timer_callback, NULL);
+            s_button_retry_timer = app_timer_register(delay_ms, button_retry_timer_callback, NULL);
             scheduled_spaced_wake_retry = true;
         }
     }
