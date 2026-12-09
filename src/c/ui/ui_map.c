@@ -4,12 +4,9 @@
 
 static Layer *s_map_layer = NULL;
 static bool s_is_map_active = false;
-static GColor s_current_bg, s_current_fg;
 
 // RLEマップデータバッファ
-#if defined(PBL_PLATFORM_APLITE)
-#define MAX_MAP_RLE_SIZE 32
-#elif defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
 // 大画面（Emery 200x176 / Gabbro 260x198）の街中高密度マップでも100%溢れない16KBバッファ（最大32チャンク）
 #define MAX_MAP_RLE_SIZE 16384
 #else
@@ -120,30 +117,8 @@ static void draw_rle_map(GContext *ctx, GRect map_rect) {
     // 画面中央の現在地マーカーはAndroid側でアローとして描画するため省略
 }
 
-// レイヤー描画プロシージャ
-static void map_update_proc(Layer *layer, GContext *ctx) {
-    if (!s_is_map_active) return;
-    GRect b = layer_get_bounds(layer);
-    int wt = b.size.w;
-    int h = b.size.h;
-
-    // プラットフォームに応じた下部パネル高さの計算
-    int panel_h = 40;
-#if defined(PBL_PLATFORM_EMERY)
-    panel_h = 52;
-#elif defined(PBL_PLATFORM_CHALK)
-    panel_h = 44;
-#elif defined(PBL_PLATFORM_GABBRO)
-    panel_h = 62;
-#endif
-
-    int map_h = h - panel_h;
-    GRect map_rect = GRect(0, 0, wt, map_h);
-
-    // 1. マップ画像および現在地マーカーの描画
-    draw_rle_map(ctx, map_rect);
-
-    // 2. 下部情報パネルの描画（黒背景＋境界線）
+// 下部情報パネルの描画（黒背景＋境界線＋TIME／中段連動データ）
+static void draw_map_info_panel(GContext *ctx, int wt, int map_h, int panel_h) {
     GRect panel_rect = GRect(0, map_h, wt, panel_h);
     graphics_context_set_fill_color(ctx, GColorBlack);
     graphics_fill_rect(ctx, panel_rect, 0, GCornerNone);
@@ -181,38 +156,33 @@ static void map_update_proc(Layer *layer, GContext *ctx) {
     }
 
     // フォントの統一（左右を同じGothic Boldフォントに統一）
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+    GFont data_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+    GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+#elif defined(PBL_PLATFORM_CHALK)
+    GFont data_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+    GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+#else
     GFont data_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
     GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
-
-#if defined(PBL_PLATFORM_EMERY)
-    data_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
-    label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
-#elif defined(PBL_PLATFORM_GABBRO)
-    data_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
-    label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
-#elif defined(PBL_PLATFORM_CHALK)
-    data_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
-    label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
 #endif
 
     // ラベルもコントラスト確保のため「白」に設定
     graphics_context_set_text_color(ctx, GColorWhite);
 
 #if defined(PBL_ROUND)
-    // -------------------------------------------------------------
     // 円形ウォッチ（Chalk / Gabbro）: 中心線寄せレイアウト
     // 左側（TIME）＝右端揃え、右側（中段連動）＝左端揃え
     // 上側＝数値行、下側＝ラベル行
-    // -------------------------------------------------------------
-    int gap = 6;
 #if defined(PBL_PLATFORM_GABBRO)
-    gap = 8;
+    int gap = 8;
     int val_y = map_h + 4;
     int val_h = 30;
     int lbl_y = map_h + 36;
     int lbl_h = 20;
 #else
     // Chalk (180x180)
+    int gap = 6;
     int val_y = map_h + 2;
     int val_h = 22;
     int lbl_y = map_h + 24;
@@ -223,64 +193,62 @@ static void map_update_proc(Layer *layer, GContext *ctx) {
     int right_col_x = (wt / 2) + gap;
     int right_col_w = left_col_w;
 
-    // 上側：数値行（中心線に寄せて左右に配置）
-    graphics_draw_text(ctx, time_str, data_font, GRect(0, val_y, left_col_w, val_h), 
+    graphics_draw_text(ctx, time_str, data_font, GRect(0, val_y, left_col_w, val_h),
         GTextOverflowModeWordWrap, GTextAlignmentRight, NULL);
-    graphics_draw_text(ctx, mid_val_unit, data_font, GRect(right_col_x, val_y, right_col_w, val_h), 
+    graphics_draw_text(ctx, mid_val_unit, data_font, GRect(right_col_x, val_y, right_col_w, val_h),
         GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
 
-    // 下側：ラベル行（中心線に寄せて左右に配置）
-    graphics_draw_text(ctx, "TIME", label_font, GRect(0, lbl_y, left_col_w, lbl_h), 
+    graphics_draw_text(ctx, "TIME", label_font, GRect(0, lbl_y, left_col_w, lbl_h),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
-    graphics_draw_text(ctx, mid_name, label_font, GRect(right_col_x, lbl_y, right_col_w, lbl_h), 
+    graphics_draw_text(ctx, mid_name, label_font, GRect(right_col_x, lbl_y, right_col_w, lbl_h),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-
 #else
-    // -------------------------------------------------------------
-    // 矩形ウォッチ（Basalt / Diorite / Aplite / Flint / Emery）
-    // 上段＝ラベル行、下段＝数値行
-    // -------------------------------------------------------------
+    // 矩形ウォッチ（Basalt / Diorite / Flint / Emery）: 上段＝ラベル行、下段＝数値行
+#if defined(PBL_PLATFORM_EMERY)
+    int pad_x = 10;
+    int label_y = map_h + 3;
+    int value_y = map_h + 18;
+    int label_h = 15;
+    int value_h = 30;
+#else
     int pad_x = 6;
     int label_y = map_h + 2;
     int value_y = map_h + 15;
     int label_h = 13;
     int value_h = 24;
-
-#if defined(PBL_PLATFORM_EMERY)
-    pad_x = 10;
-    label_y = map_h + 3;
-    value_y = map_h + 18;
-    label_h = 15;
-    value_h = 30;
 #endif
 
     int content_w = wt - (pad_x * 2);
     int col_w = content_w / 2;
 
-    // 上段ラベル描画（白文字・Gothic）
-    graphics_draw_text(ctx, "TIME", label_font, GRect(pad_x, label_y, col_w, label_h), 
+    graphics_draw_text(ctx, "TIME", label_font, GRect(pad_x, label_y, col_w, label_h),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-    graphics_draw_text(ctx, mid_name, label_font, GRect(pad_x + col_w, label_y, col_w, label_h), 
+    graphics_draw_text(ctx, mid_name, label_font, GRect(pad_x + col_w, label_y, col_w, label_h),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
 
-    // 下段数値描画（左右完全統一フォント）
-    graphics_draw_text(ctx, time_str, data_font, GRect(pad_x, value_y, col_w, value_h), 
+    graphics_draw_text(ctx, time_str, data_font, GRect(pad_x, value_y, col_w, value_h),
         GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
-    graphics_draw_text(ctx, mid_val_unit, data_font, GRect(pad_x + col_w, value_y, col_w, value_h), 
+    graphics_draw_text(ctx, mid_val_unit, data_font, GRect(pad_x + col_w, value_y, col_w, value_h),
         GTextOverflowModeWordWrap, GTextAlignmentRight, NULL);
 #endif
+}
 
-    // 3. 上部現在時刻HUD（小さく中央配置）
+// 上部現在時刻HUDの描画（小さく中央配置）
+static void draw_map_clock_hud(GContext *ctx, int wt) {
+#if defined(PBL_PLATFORM_GABBRO)
+    int hud_w = 70;
+    int hud_h = 20;
+    GFont hud_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+#else
     int hud_w = 56;
     int hud_h = 16;
-#if defined(PBL_PLATFORM_GABBRO)
-    hud_w = 70;
-    hud_h = 20;
+    GFont hud_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
 #endif
     int hud_x = (wt - hud_w) / 2;
-    int hud_y = 3;
 #if defined(PBL_ROUND)
-    hud_y = 8;
+    int hud_y = 8;
+#else
+    int hud_y = 3;
 #endif
     GRect hud_rect = GRect(hud_x, hud_y, hud_w, hud_h);
     graphics_context_set_fill_color(ctx, GColorBlack);
@@ -290,19 +258,40 @@ static void map_update_proc(Layer *layer, GContext *ctx) {
 
     const char *clk = s_clock_ptr ? s_clock_ptr : "";
     graphics_context_set_text_color(ctx, GColorWhite);
-    GFont hud_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
-#if defined(PBL_PLATFORM_GABBRO)
-    hud_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-#endif
-    graphics_draw_text(ctx, clk, hud_font, 
-        GRect(hud_x, hud_y - 2, hud_w, hud_h), 
+    graphics_draw_text(ctx, clk, hud_font,
+        GRect(hud_x, hud_y - 2, hud_w, hud_h),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
-void ui_map_create(Window *window, GColor main_bg, GColor main_fg) {
+// レイヤー描画プロシージャ
+static void map_update_proc(Layer *layer, GContext *ctx) {
+    if (!s_is_map_active) return;
+    GRect b = layer_get_bounds(layer);
+    int wt = b.size.w;
+    int h = b.size.h;
+
+#if defined(PBL_PLATFORM_EMERY)
+    int panel_h = 52;
+#elif defined(PBL_PLATFORM_CHALK)
+    int panel_h = 44;
+#elif defined(PBL_PLATFORM_GABBRO)
+    int panel_h = 62;
+#else
+    int panel_h = 40;
+#endif
+
+    int map_h = h - panel_h;
+
+    // 1. マップ画像の描画
+    draw_rle_map(ctx, GRect(0, 0, wt, map_h));
+    // 2. 下部情報パネルの描画
+    draw_map_info_panel(ctx, wt, map_h, panel_h);
+    // 3. 上部現在時刻HUDの描画
+    draw_map_clock_hud(ctx, wt);
+}
+
+void ui_map_create(Window *window) {
     if (s_map_layer != NULL) return;
-    s_current_bg = main_bg;
-    s_current_fg = main_fg;
     s_is_map_active = true;
     // 背景受信済みのデータ(s_has_received_data)があれば破棄せず即座に描画
 
@@ -381,14 +370,6 @@ void ui_map_update_data(const uint8_t *data, int length, int chunk_idx, int tota
 }
 
 void ui_map_mark_dirty(void) {
-    if (s_map_layer) {
-        layer_mark_dirty(s_map_layer);
-    }
-}
-
-void ui_map_update_colors(GColor main_bg, GColor main_fg) {
-    s_current_bg = main_bg;
-    s_current_fg = main_fg;
     if (s_map_layer) {
         layer_mark_dirty(s_map_layer);
     }

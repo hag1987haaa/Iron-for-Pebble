@@ -800,7 +800,7 @@ static void update_ui_state(void) {
 
     if (comm_service_is_map_open_requested() && !ui_map_is_active() && s_main_window) {
         comm_service_clear_map_open_request();
-        ui_map_create(s_main_window, s_current_main_bg, s_current_main_fg);
+        ui_map_create(s_main_window);
         comm_service_send_map_state(1);
     }
 
