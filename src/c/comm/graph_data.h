@@ -12,13 +12,11 @@ bool graph_data_is_detail_mode(uint8_t app_state);
 
 int graph_data_get_count(void);
 int graph_data_get_id(void);
-int graph_data_get_scale(void);
 int graph_data_get_point(int index);
 
 const char* graph_data_get_y_label(void);
 const char* graph_data_get_x_label(void);
 const char* graph_data_get_max_label(void);
-const char* graph_data_get_min_label(void);
 
 // 中段データ
 int graph_data_get_mid_page_count(void);
@@ -36,5 +34,3 @@ bool graph_data_select_lower_by_id(int id);
 const LowerPageData* graph_data_get_lower_page(int index);
 const LowerPageData* graph_data_get_current_lower_page(void);
 bool graph_data_is_lower_graph_mode(void);
-
-bool graph_data_is_id_protocol_active(void);

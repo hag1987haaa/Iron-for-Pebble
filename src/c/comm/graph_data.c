@@ -1,7 +1,7 @@
 #include "graph_data.h"
 
-static int s_graph_data[MAX_GRAPH_DATA]; 
-static int s_graph_count = 0, s_graph_id = 0, s_graph_scale = 1; 
+static int16_t s_graph_data[MAX_GRAPH_DATA];
+static int s_graph_count = 0, s_graph_id = 0;
 
 static MidPageData s_mid_pages[MAX_MID_PAGES];
 static int s_mid_page_count = 0;
@@ -12,19 +12,16 @@ static LowerPageData s_lower_pages[MAX_LOWER_PAGES];
 static int s_lower_page_count = 0;
 static int s_current_lower_mode = 0;
 static int s_target_lower_id = -1;
-static bool s_is_id_protocol_active = false;
 static time_t s_last_user_mid_time = 0;
 static time_t s_last_user_lower_time = 0;
 
 static char s_graph_y_label[16] = "";
 static char s_graph_x_label[16] = "";
 static char s_graph_max_label[16] = "";
-static char s_graph_min_label[16] = "";
 
 void graph_data_init(void) {
     s_graph_count = 0;
     s_graph_id = 0;
-    s_graph_scale = 1;
     memset(s_graph_data, 0, sizeof(s_graph_data));
     s_mid_page_count = 0;
     s_current_mid_mode = 0;
@@ -36,7 +33,6 @@ void graph_data_save_to_persist(void) {
     persist_write_int(PK_GRAPH_COUNT, s_graph_count);
     persist_write_data(PK_GRAPH_DATA, s_graph_data, sizeof(s_graph_data));
     persist_write_int(PK_GRAPH_ID, s_graph_id);
-    persist_write_int(PK_GRAPH_SCALE, s_graph_scale);
 }
 
 void graph_data_load_from_persist(ActivityType *out_activity, int *out_color_idx) {
@@ -45,9 +41,14 @@ void graph_data_load_from_persist(ActivityType *out_activity, int *out_color_idx
         if (s_graph_count < 0) s_graph_count = 0;
         if (s_graph_count > MAX_GRAPH_DATA) s_graph_count = MAX_GRAPH_DATA;
     }
-    if (persist_exists(PK_GRAPH_DATA)) persist_read_data(PK_GRAPH_DATA, s_graph_data, sizeof(s_graph_data));
+    if (persist_exists(PK_GRAPH_DATA) && persist_get_size(PK_GRAPH_DATA) == (int)sizeof(s_graph_data)) {
+        persist_read_data(PK_GRAPH_DATA, s_graph_data, sizeof(s_graph_data));
+    } else {
+        // 旧フォーマット（int32配列）からの移行時はサイズ不一致のため安全にクリア
+        s_graph_count = 0;
+        memset(s_graph_data, 0, sizeof(s_graph_data));
+    }
     if (persist_exists(PK_GRAPH_ID)) s_graph_id = persist_read_int(PK_GRAPH_ID);
-    if (persist_exists(PK_GRAPH_SCALE)) s_graph_scale = persist_read_int(PK_GRAPH_SCALE);
     if (persist_exists(PK_LAST_MID_ID)) s_target_mid_id = persist_read_int(PK_LAST_MID_ID);
     if (persist_exists(PK_LAST_LOWER_ID)) s_target_lower_id = persist_read_int(PK_LAST_LOWER_ID);
     if (out_activity) {
@@ -71,7 +72,6 @@ void graph_data_load_from_persist(ActivityType *out_activity, int *out_color_idx
 void graph_data_clear(void) {
     s_graph_count = 0;
     s_graph_id = 0;
-    s_graph_scale = 1;
     memset(s_graph_data, 0, sizeof(s_graph_data));
 }
 
@@ -90,14 +90,18 @@ void graph_data_parse_hybrid(const char *input) {
     app_extract_token(&p, s_graph_y_label, sizeof(s_graph_y_label));
     app_extract_token(&p, s_graph_x_label, sizeof(s_graph_x_label));
     app_extract_token(&p, s_graph_max_label, sizeof(s_graph_max_label));
-    app_extract_token(&p, s_graph_min_label, sizeof(s_graph_min_label));
+    char skip_min_label[16];
+    app_extract_token(&p, skip_min_label, sizeof(skip_min_label));
     
     int idx = 0;
     while (*p && idx < MAX_GRAPH_DATA) {
         char val_str[16];
         app_extract_token(&p, val_str, sizeof(val_str));
         if (val_str[0] != '\0') {
-            s_graph_data[idx++] = atoi(val_str);
+            int v = atoi(val_str);
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            s_graph_data[idx++] = (int16_t)v;
         }
     }
     s_graph_count = idx;
@@ -115,7 +119,6 @@ static void parse_page_list(const char *input, MidPageData *pages, int max_pages
 
         // 新形式: [ID],[NAME],[VAL],[UNIT] または 旧形式: [NAME],[VAL],[UNIT],[ICON_ID]
         if (app_is_numeric_string(token1)) {
-            s_is_id_protocol_active = true;
             page->id = atoi(token1);
             app_extract_token(&p, page->name, sizeof(page->name));
             app_extract_token(&p, page->value, sizeof(page->value));
@@ -177,16 +180,14 @@ bool graph_data_is_detail_mode(uint8_t app_state) {
 
 int graph_data_get_count(void) { return s_graph_count; }
 int graph_data_get_id(void) { return s_graph_id; }
-int graph_data_get_scale(void) { return s_graph_scale; }
 int graph_data_get_point(int index) {
-    if (index >= 0 && index < s_graph_count) return s_graph_data[index];
+    if (index >= 0 && index < s_graph_count) return (int)s_graph_data[index];
     return 0;
 }
 
 const char* graph_data_get_y_label(void) { return s_graph_y_label; }
 const char* graph_data_get_x_label(void) { return s_graph_x_label; }
 const char* graph_data_get_max_label(void) { return s_graph_max_label; }
-const char* graph_data_get_min_label(void) { return s_graph_min_label; }
 
 static bool select_page_by_id(int id, time_t last_user_time, int *target_id, uint32_t persist_key, const MidPageData *pages, int page_count, int *current_mode) {
     // ユーザー操作から2秒以内ならスマホからの古いエコーバックを無視
@@ -267,8 +268,4 @@ bool graph_data_is_lower_graph_mode(void) {
     if (!page) return true;
     // IDが100以上、または項目名が"GRAPH"の場合はグラフ表示
     return (page->id >= 100 || strcmp(page->name, "GRAPH") == 0);
-}
-
-bool graph_data_is_id_protocol_active(void) {
-    return s_is_id_protocol_active;
 }

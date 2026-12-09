@@ -4,7 +4,7 @@
 #include "../ui/ui_marquee.h"
 #include "../ui/ui_color_picker.h"
 #include "../ui/ui_mic_visualizer.h"
-#include "../ui/ui_graph_layer.h"
+#include "../ui/ui_mid_layer.h"
 #include "../sensor/health_monitor.h"
 #include "telemetry_buffer.h"
 #include "comm_service.h"

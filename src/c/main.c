@@ -9,6 +9,7 @@
 #include "ui/ui_marquee.h"
 #include "ui/ui_course_picker.h"
 #include "ui/ui_graph_layer.h"
+#include "ui/ui_mid_layer.h"
 #include "ui/ui_mic_visualizer.h"
 #include "sensor/health_monitor.h"
 

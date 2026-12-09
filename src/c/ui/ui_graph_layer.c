@@ -1,90 +1,10 @@
-#include "ui_color_picker.h"
 #include "ui_graph_layer.h"
+#include "ui_mid_layer.h"
 #include "ui_marquee.h"
 #include "../comm/graph_data.h"
 #include "../comm/comm_service.h"
-#include "../sensor/health_monitor.h"
 
 #if IRON_OFFLINE_BUFFER_ENABLED
-typedef enum {
-    OFFLINE_MID_HR = 0,
-    OFFLINE_MID_STEPS = 1,
-    OFFLINE_MID_CLOCK = 2
-} OfflineMidPageType;
-
-static int s_offline_mid_idx = 0;
-
-static int get_offline_mid_page_list(OfflineMidPageType *out_list) {
-    int count = 0;
-#if defined(PBL_HEALTH)
-    if (health_monitor_has_hr_sensor()) {
-        out_list[count++] = OFFLINE_MID_HR;
-    }
-    out_list[count++] = OFFLINE_MID_STEPS;
-#endif
-    out_list[count++] = OFFLINE_MID_CLOCK;
-    return count;
-}
-
-void ui_offline_cycle_mid_page(void) {
-    OfflineMidPageType list[3];
-    int count = get_offline_mid_page_list(list);
-    if (count > 0) {
-        s_offline_mid_idx = (s_offline_mid_idx + 1) % count;
-    }
-}
-
-int ui_offline_get_mid_page_idx(void) {
-    return s_offline_mid_idx;
-}
-
-void ui_offline_set_mid_page_idx(int idx) {
-    OfflineMidPageType list[3];
-    int count = get_offline_mid_page_list(list);
-    if (count > 0 && idx >= 0 && idx < count) {
-        s_offline_mid_idx = idx;
-    } else {
-        s_offline_mid_idx = 0;
-    }
-}
-
-static void build_offline_mid_page(MetricPageData *out_page) {
-    memset(out_page, 0, sizeof(MetricPageData));
-    OfflineMidPageType list[3];
-    int count = get_offline_mid_page_list(list);
-    if (count <= 0) return;
-    if (s_offline_mid_idx >= count) s_offline_mid_idx = 0;
-
-    switch (list[s_offline_mid_idx]) {
-        case OFFLINE_MID_HR: {
-            snprintf(out_page->name, sizeof(out_page->name), "HEART");
-            int hr = health_monitor_poll_current_hr();
-            if (hr >= 30 && hr <= 250) {
-                snprintf(out_page->value, sizeof(out_page->value), "%d", hr);
-            } else {
-                snprintf(out_page->value, sizeof(out_page->value), "--");
-            }
-            snprintf(out_page->unit, sizeof(out_page->unit), "bpm");
-            break;
-        }
-        case OFFLINE_MID_STEPS: {
-            snprintf(out_page->name, sizeof(out_page->name), "STEPS");
-            int32_t steps = comm_service_get_local_workout_steps();
-            if (steps < 0) steps = 0;
-            snprintf(out_page->value, sizeof(out_page->value), "%ld", (long)steps);
-            snprintf(out_page->unit, sizeof(out_page->unit), "steps");
-            break;
-        }
-        case OFFLINE_MID_CLOCK:
-        default: {
-            snprintf(out_page->name, sizeof(out_page->name), "CLOCK");
-            clock_copy_time_string(out_page->value, sizeof(out_page->value));
-            out_page->unit[0] = '\0';
-            break;
-        }
-    }
-}
-
 static void build_offline_lower_buffer_page(MetricPageData *out_page) {
     memset(out_page, 0, sizeof(MetricPageData));
     snprintf(out_page->name, sizeof(out_page->name), "BUFFER");
@@ -102,93 +22,77 @@ static void build_offline_lower_buffer_page(MetricPageData *out_page) {
         snprintf(out_page->unit, sizeof(out_page->unit), "%us", (unsigned)interval);
     }
 }
-#else
-void ui_offline_cycle_mid_page(void) {}
-int ui_offline_get_mid_page_idx(void) { return 0; }
-void ui_offline_set_mid_page_idx(int idx) { (void)idx; }
 #endif
 
-// 汎用メトリック描画部品（中段・下段共通）
-void ui_metric_render_page(GContext *ctx, GRect bounds, const MetricPageData *page, bool is_inverted, GColor main_bg, GColor main_fg, int screen_width) {
-    if (!page || page->name[0] == 0) return;
+typedef enum {
+    GRAPH_LABEL_NONE = 0,
+    GRAPH_LABEL_NUMERIC_FMT,
+    GRAPH_LABEL_MAX_STR,
+} GraphLabelMode;
 
-    int active_w = bounds.size.w;
-    int h = bounds.size.h;
-    int y0 = bounds.origin.y;
-    int wt = (screen_width > 0) ? screen_width : (active_w + ACTION_BAR_WIDTH);
+typedef struct {
+    bool is_bar;
+    bool invert_y;
+    bool zero_is_bottom;
+    bool zero_based_bar;
+    bool min_bar_height;
+    bool allow_non_positive;
+    bool clamp_min_zero;
+    bool flat_expand_both;
+    bool use_fixed_margin;
+    int16_t default_min;
+    int16_t default_max;
+    int16_t flat_delta;
+    int16_t min_margin;
+    int16_t bar_bottom_pad;
+    int16_t bar_top_pad;
+    GraphLabelMode label_mode;
+    const char *label_fmt;
+    uint8_t label_width;
+} GraphStyleSpec;
 
-    GColor title_color;
-    GColor val_color;
-    GColor unit_color;
+static const GraphStyleSpec s_graph_specs[8] = {
+    // 0: PACE (折れ線・Y軸反転)
+    { .is_bar = false, .invert_y = true, .zero_is_bottom = true, .clamp_min_zero = true,
+      .default_min = 0, .default_max = 1, .flat_delta = 1, .min_margin = 10,
+      .label_mode = GRAPH_LABEL_NONE },
+    // 1: SPEED (棒グラフ・0基準)
+    { .is_bar = true, .zero_based_bar = true, .min_bar_height = false,
+      .label_mode = GRAPH_LABEL_NONE },
+    // 2: HR (棒グラフ・オートスケール・旧互換)
+    { .is_bar = true, .zero_based_bar = false, .min_bar_height = true, .clamp_min_zero = true,
+      .default_min = 60, .default_max = 120, .flat_delta = 10, .bar_bottom_pad = 20, .bar_top_pad = 10,
+      .label_mode = GRAPH_LABEL_NONE },
+    // 3: ELEVATION (折れ線・mラベル・負値許容)
+    { .is_bar = false, .invert_y = false, .zero_is_bottom = false, .allow_non_positive = true,
+      .clamp_min_zero = false, .flat_expand_both = true,
+      .default_min = 0, .default_max = 100, .flat_delta = 10, .min_margin = 5,
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%dm", .label_width = 42 },
+    // 4: HR (折れ線・数値ラベル)
+    { .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
+      .default_min = 60, .default_max = 180, .flat_delta = 1, .min_margin = 5,
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 28 },
+    // 5: CALORIES (棒グラフ・MAXラベル)
+    { .is_bar = true, .zero_based_bar = true, .min_bar_height = false,
+      .label_mode = GRAPH_LABEL_MAX_STR, .label_width = 48 },
+    // 6: CADENCE (折れ線・数値ラベル)
+    { .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
+      .default_min = 0, .default_max = 100, .flat_delta = 1, .min_margin = 5,
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 28 },
+    // 7: POWER (折れ線・Wラベル)
+    { .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
+      .default_min = 0, .default_max = 200, .flat_delta = 10, .min_margin = 10,
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%dW", .label_width = 36 },
+};
 
-    if (is_inverted) {
-        // 中段反転ブロック描画（背景を main_fg で全幅塗りつぶし、文字を main_bg で描画）
-        graphics_context_set_fill_color(ctx, main_fg);
-        graphics_fill_rect(ctx, GRect(0, y0, wt, h), 0, GCornerNone);
-        title_color = main_bg;
-        val_color = main_bg;
-        unit_color = main_bg;
-    } else {
-        // 下段（タイトルと数値は main_fg、単位はアクションバーのアイコンと同色）
-        title_color = main_fg;
-        val_color = main_fg;
-#if defined(PBL_COLOR)
-        GColor pc = (GColor){.argb = ui_color_picker_get_personal_color_argb()};
-        bool use_black = gcolor_equal(gcolor_legible_over(pc), GColorBlack);
-        unit_color = use_black ? GColorBlack : GColorWhite;
-#else
-        unit_color = GColorWhite;
-#endif
-    }
+static const GraphStyleSpec s_graph_fallback_spec = {
+    .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
+    .use_fixed_margin = true,
+    .default_min = 0, .default_max = 100, .flat_delta = 1, .min_margin = 5,
+    .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 28,
+};
 
-    int margin_x = 4;
-    int title_y = y0 + 2;
-    int unit_y = y0 + h - 18;
-
-    // タイトル（左上：有効幅の左端）
-    graphics_context_set_text_color(ctx, title_color);
-    graphics_draw_text(ctx, page->name, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), 
-        GRect(margin_x, title_y, (active_w / 2) - margin_x, 16), 
-        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-
-    // 単位（右下：中段・下段ともに画面の一番右端揃え！）
-    if (page->unit[0] != 0) {
-        graphics_context_set_text_color(ctx, unit_color);
-        graphics_draw_text(ctx, page->unit, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), 
-            GRect(0, unit_y, wt - margin_x, 16), 
-            GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
-    }
-
-    // 数値（アクションバーを除いた有効横幅の中央に配置）
-    GFont num_font;
-    int val_y;
-    int val_h;
-
-#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
-    num_font = fonts_get_system_font(FONT_KEY_LECO_60_NUMBERS_AM_PM);
-    val_y = y0 + (h / 2) - 34;
-    val_h = 70;
-#elif defined(PBL_PLATFORM_BASALT) || defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT)
-    num_font = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-    val_y = y0 + (h / 2) - 22;
-    val_h = 48;
-#elif defined(PBL_PLATFORM_CHALK)
-    num_font = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-    val_y = y0 + (h / 2) - 22;
-    val_h = 48;
-#else // Aplite
-    num_font = fonts_get_system_font(FONT_KEY_LECO_32_BOLD_NUMBERS);
-    val_y = y0 + (h / 2) - 16;
-    val_h = 36;
-#endif
-
-    graphics_context_set_text_color(ctx, val_color);
-    graphics_draw_text(ctx, page->value, num_font, 
-        GRect(0, val_y, active_w, val_h), 
-        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
-}
-
-static void draw_line_plot(GContext *ctx, int pl, int bw, int base_y, int mah, 
+static void draw_line_plot(GContext *ctx, int pl, int bw, int base_y, int mah,
                            int count, int plot_min, int plot_max, bool invert_y, bool zero_is_bottom) {
     int plot_range = plot_max - plot_min;
     if (plot_range <= 0) plot_range = 1;
@@ -219,7 +123,7 @@ static void draw_line_plot(GContext *ctx, int pl, int bw, int base_y, int mah,
     }
 }
 
-static void draw_bar_plot(GContext *ctx, int pl, int bw, int base_y, int mah, 
+static void draw_bar_plot(GContext *ctx, int pl, int bw, int base_y, int mah,
                           int count, int plot_min, int plot_max, bool min_bar_height) {
     int plot_range = plot_max - plot_min;
     if (plot_range <= 0) plot_range = 1;
@@ -238,7 +142,7 @@ static void draw_bar_plot(GContext *ctx, int pl, int bw, int base_y, int mah,
     }
 }
 
-static void draw_side_labels(GContext *ctx, int active_w, int lbl_margin_r, int base_y, 
+static void draw_side_labels(GContext *ctx, int active_w, int lbl_margin_r, int base_y,
                              const char *top_str, const char *bot_str, int lbl_w) {
     int lbl_x = active_w - lbl_w - (lbl_margin_r - 4);
     GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
@@ -250,11 +154,112 @@ static void draw_side_labels(GContext *ctx, int active_w, int lbl_margin_r, int 
     }
 }
 
+static void render_lower_graph(GContext *ctx, GRect b, int active_w) {
+#if defined(PBL_PLATFORM_CHALK)
+    const int graph_margin_l = 28;
+    const int graph_margin_r = 28;
+    const int bottom_margin = 12;
+    const int lbl_margin_l = 18;
+    const int lbl_margin_r = 54;
+#elif defined(PBL_PLATFORM_GABBRO)
+    const int graph_margin_l = 38;
+    const int graph_margin_r = 38;
+    const int bottom_margin = 16;
+    const int lbl_margin_l = 24;
+    const int lbl_margin_r = 70;
+#else
+    const int graph_margin_l = 4;
+    const int graph_margin_r = 0;
+    const int bottom_margin = 0;
+    const int lbl_margin_l = 4;
+    const int lbl_margin_r = 4;
+#endif
+
+    int pl = graph_margin_l;
+    int tm = 16;
+    int ah = b.size.h - tm - bottom_margin;
+    int dw = active_w - graph_margin_l - graph_margin_r;
+    int base_y = b.size.h - bottom_margin;
+
+    int graph_id = graph_data_get_id();
+    int graph_count = graph_data_get_count();
+    int bw = dw / (graph_count > 0 ? graph_count : 1);
+    if (bw < 2) bw = 2;
+
+    graphics_draw_text(ctx, graph_data_get_y_label(), fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+        GRect(lbl_margin_l, 4, active_w - lbl_margin_l - lbl_margin_r, 16), 0, GTextAlignmentLeft, NULL);
+    graphics_draw_text(ctx, graph_data_get_x_label(), fonts_get_system_font(FONT_KEY_GOTHIC_14),
+        GRect(lbl_margin_l, 4, active_w - lbl_margin_l - lbl_margin_r, 16), 0, GTextAlignmentRight, NULL);
+    if (graph_count <= 0) return;
+
+    const GraphStyleSpec *spec = (graph_id >= 0 && graph_id < (int)ARRAY_LENGTH(s_graph_specs))
+        ? &s_graph_specs[graph_id]
+        : &s_graph_fallback_spec;
+
+    int mah = (ah * 70) / 100;
+
+    // データ全体の min / max 探索
+    int p_min = 999999, p_max = -999999;
+    for (int i = 0; i < graph_count; i++) {
+        int pt = graph_data_get_point(i);
+        if (spec->allow_non_positive || pt > 0) {
+            if (pt > p_max) p_max = pt;
+            if (pt < p_min) p_min = pt;
+        }
+    }
+
+    int plot_min = 0, plot_max = 1;
+    if (spec->is_bar && spec->zero_based_bar) {
+        if (p_max < 1) p_max = 1;
+        plot_min = 0;
+        plot_max = p_max;
+    } else {
+        if (p_min == 999999) {
+            p_min = spec->default_min;
+            p_max = spec->default_max;
+        }
+        if (p_max == p_min) {
+            if (spec->flat_expand_both) {
+                p_max += spec->flat_delta;
+                p_min -= spec->flat_delta;
+            } else {
+                p_max = p_min + spec->flat_delta;
+            }
+        }
+        if (spec->is_bar) {
+            plot_min = (spec->clamp_min_zero && p_min <= spec->bar_bottom_pad) ? 0 : (p_min - spec->bar_bottom_pad);
+            plot_max = p_max + spec->bar_top_pad;
+        } else {
+            int margin = spec->use_fixed_margin ? spec->min_margin : ((p_max - p_min) / 4);
+            if (margin < spec->min_margin) margin = spec->min_margin;
+            plot_min = (spec->clamp_min_zero && p_min <= margin) ? 0 : (p_min - margin);
+            plot_max = p_max + margin;
+        }
+    }
+
+    if (spec->is_bar) {
+        draw_bar_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, spec->min_bar_height);
+    } else {
+        draw_line_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, spec->invert_y, spec->zero_is_bottom);
+    }
+
+    if (spec->label_mode == GRAPH_LABEL_NUMERIC_FMT && spec->label_fmt) {
+        char max_str[16], min_str[16];
+        snprintf(max_str, sizeof(max_str), spec->label_fmt, p_max);
+        snprintf(min_str, sizeof(min_str), spec->label_fmt, p_min);
+        draw_side_labels(ctx, active_w, lbl_margin_r, base_y, max_str, min_str, spec->label_width);
+    } else if (spec->label_mode == GRAPH_LABEL_MAX_STR) {
+        draw_side_labels(ctx, active_w, lbl_margin_r, base_y, graph_data_get_max_label(), NULL, spec->label_width);
+    }
+}
+
+// 下段表示のメインディスパッチャ
+// 優先順位: 1. マーキー/通知 -> 2. オフラインバッファ -> 3. 下段数値ページ -> 4. 下段グラフ
 void ui_graph_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, GColor fg_color) {
     if (app_state < 3 && app_state != 6) return;
-    // ワークアウト終了画面(5)またはマーキー表示中は下段項目を非表示
+    // 1. マーキー・カスタム通知表示中は下段描画を譲る
     if (ui_marquee_is_active()) return;
-    
+
     GRect b = layer_get_bounds(layer);
     int wt = b.size.w;
 #if defined(PBL_ROUND)
@@ -268,7 +273,7 @@ void ui_graph_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, 
     graphics_context_set_text_color(ctx, fg_color);
 
 #if IRON_OFFLINE_BUFFER_ENABLED
-    // BT切断中・ローカルオフライン計測時は下段をバッファ蓄積時間の固定数値表示に切り替え
+    // 2. BT切断中・ローカルオフライン計測時はバッファ蓄積時間の固定数値表示
     if (app_state == 3 && (comm_service_is_offline() || comm_service_is_local_offline_session())) {
         MetricPageData buf_page;
         build_offline_lower_buffer_page(&buf_page);
@@ -277,7 +282,7 @@ void ui_graph_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, 
     }
 #endif
 
-    // 下段がテキスト項目モードの場合
+    // 3. 下段テキスト数値ページモード
     if (!graph_data_is_lower_graph_mode()) {
         const LowerPageData *page = graph_data_get_current_lower_page();
         if (page && page->name[0] != 0) {
@@ -286,264 +291,6 @@ void ui_graph_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, 
         return;
     }
 
-    // グラフ描画（アクションバー手前までの有効幅にプロット）
-#if defined(PBL_PLATFORM_CHALK)
-    int graph_margin_l = 28;
-    int graph_margin_r = 28;
-    int bottom_margin = 12;
-    int lbl_margin_l = 18;
-    int lbl_margin_r = 54;
-#elif defined(PBL_PLATFORM_GABBRO)
-    int graph_margin_l = 38;
-    int graph_margin_r = 38;
-    int bottom_margin = 16;
-    int lbl_margin_l = 24;
-    int lbl_margin_r = 70;
-#else
-    int graph_margin_l = 4;
-    int graph_margin_r = 0;
-    int bottom_margin = 0;
-    int lbl_margin_l = 4;
-    int lbl_margin_r = 4;
-#endif
-
-    int pl = graph_margin_l;
-    int tm = 16;
-    int ah = b.size.h - tm - bottom_margin;
-    int dw = active_w - graph_margin_l - graph_margin_r;
-    int base_y = b.size.h - bottom_margin;
-
-    int graph_id = graph_data_get_id();
-    int graph_count = graph_data_get_count();
-
-    int bw = dw / (graph_count > 0 ? graph_count : 1);
-    if (bw < 2) bw = 2; 
-
-    bool show_labels = !ui_marquee_is_active();
-    if (show_labels) {
-        graphics_draw_text(ctx, graph_data_get_y_label(), fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), 
-            GRect(lbl_margin_l, 4, active_w - lbl_margin_l - lbl_margin_r, 16), 0, GTextAlignmentLeft, NULL);
-        graphics_draw_text(ctx, graph_data_get_x_label(), fonts_get_system_font(FONT_KEY_GOTHIC_14), 
-            GRect(lbl_margin_l, 4, active_w - lbl_margin_l - lbl_margin_r, 16), 0, GTextAlignmentRight, NULL);
-    }
-    if (graph_count <= 0) return;
-
-    int mah = (ah * 70) / 100;
-
-    // データ全体の min / max 探索
-    int p_min = 999999, p_max = -999999;
-    for (int i = 0; i < graph_count; i++) {
-        int pt = graph_data_get_point(i);
-        if (graph_id == 3 || pt > 0) {
-            if (pt > p_max) p_max = pt;
-            if (pt < p_min) p_min = pt;
-        }
-    }
-
-    int plot_min = 0, plot_max = 1;
-
-    if (graph_id == 0) { // PACE (折れ線・Y軸反転)
-        if (p_min == 999999) { p_min = 0; p_max = 1; }
-        if (p_max == p_min) p_max = p_min + 1;
-        int margin = (p_max - p_min) / 4;
-        if (margin < 10) margin = 10;
-        plot_min = (p_min > margin) ? p_min - margin : 0;
-        plot_max = p_max + margin;
-        draw_line_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, true, true);
-    } else if (graph_id == 1) { // SPEED (棒グラフ・0基準)
-        if (p_max < 1) p_max = 1;
-        draw_bar_plot(ctx, pl, bw, base_y, mah, graph_count, 0, p_max, false);
-    } else if (graph_id == 2) { // HR (棒グラフ・オートスケール)
-        if (p_min == 999999) { p_min = 60; p_max = 120; }
-        if (p_max == p_min) p_max = p_min + 10;
-        plot_min = (p_min > 20) ? p_min - 20 : 0;
-        plot_max = p_max + 10;
-        draw_bar_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, true);
-    } else if (graph_id == 3) { // ELEVATION (折れ線・mラベル)
-        if (p_min == 999999) { p_min = 0; p_max = 100; }
-        if (p_max == p_min) { p_max += 10; p_min -= 10; }
-        int margin = (p_max - p_min) / 4;
-        if (margin < 5) margin = 5;
-        plot_min = p_min - margin;
-        plot_max = p_max + margin;
-        draw_line_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, false, false);
-        if (show_labels) {
-            char max_str[16], min_str[16];
-            snprintf(max_str, 16, "%dm", p_max);
-            snprintf(min_str, 16, "%dm", p_min);
-            draw_side_labels(ctx, active_w, lbl_margin_r, base_y, max_str, min_str, 42);
-        }
-    } else if (graph_id == 4 || graph_id == 6) { // HR (4) / CADENCE (6) (折れ線・数値ラベル)
-        if (p_min == 999999) { p_min = (graph_id == 6) ? 0 : 60; p_max = (graph_id == 6) ? 100 : 180; }
-        if (p_max == p_min) p_max = p_min + 1;
-        int margin = (p_max - p_min) / 4;
-        if (margin < 5) margin = 5;
-        plot_min = (p_min > margin) ? p_min - margin : 0;
-        plot_max = p_max + margin;
-        draw_line_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, false, true);
-        if (show_labels) {
-            char max_str[16], min_str[16];
-            snprintf(max_str, 16, "%d", p_max);
-            snprintf(min_str, 16, "%d", p_min);
-            draw_side_labels(ctx, active_w, lbl_margin_r, base_y, max_str, min_str, 28);
-        }
-    } else if (graph_id == 5) { // CALORIES (棒グラフ・MAXラベル)
-        if (p_max < 1) p_max = 1;
-        draw_bar_plot(ctx, pl, bw, base_y, mah, graph_count, 0, p_max, false);
-        if (show_labels) {
-            draw_side_labels(ctx, active_w, lbl_margin_r, base_y, graph_data_get_max_label(), NULL, 48);
-        }
-    } else if (graph_id == 7) { // POWER (折れ線・Wラベル)
-        if (p_min == 999999) { p_min = 0; p_max = 200; }
-        if (p_max == p_min) p_max = p_min + 10;
-        int margin = (p_max - p_min) / 4;
-        if (margin < 10) margin = 10;
-        plot_min = (p_min > margin) ? p_min - margin : 0;
-        plot_max = p_max + margin;
-        draw_line_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, false, true);
-        if (show_labels) {
-            char max_str[16], min_str[16];
-            snprintf(max_str, 16, "%dW", p_max);
-            snprintf(min_str, 16, "%dW", p_min);
-            draw_side_labels(ctx, active_w, lbl_margin_r, base_y, max_str, min_str, 36);
-        }
-    } else { // 汎用折れ線フォールバック
-        if (p_min == 999999) { p_min = 0; p_max = 100; }
-        if (p_max == p_min) p_max = p_min + 1;
-        plot_min = (p_min > 5) ? p_min - 5 : 0;
-        plot_max = p_max + 5;
-        draw_line_plot(ctx, pl, bw, base_y, mah, graph_count, plot_min, plot_max, false, true);
-        if (show_labels) {
-            char max_str[16], min_str[16];
-            snprintf(max_str, 16, "%d", p_max);
-            snprintf(min_str, 16, "%d", p_min);
-            draw_side_labels(ctx, active_w, lbl_margin_r, base_y, max_str, min_str, 28);
-        }
-    }
-}
-
-void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, GColor main_bg, GColor main_fg, bool is_discard_confirm) {
-    GRect b = layer_get_bounds(layer);
-    graphics_context_set_stroke_color(ctx, main_fg);
-    graphics_context_set_fill_color(ctx, main_fg);
-    graphics_context_set_text_color(ctx, main_fg);
-
-    int wt = b.size.w;
-    int h = b.size.h;
-
-    int mx = 0, upper_h = 0, mid_h = 0, r1y = 0, r2y = 0, lx = 0, rx = 0;
-
-#if defined(PBL_PLATFORM_APLITE) || defined(PBL_PLATFORM_BASALT) || defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT)
-    mx = (wt <= 144) ? 5 : 10;
-    upper_h = h / 3;
-    mid_h = h / 3;
-    r1y = upper_h + 17;
-    r2y = upper_h + 45;
-    lx = mx + 6;
-    rx = ((wt - ACTION_BAR_WIDTH) / 2) + 10;
-#elif defined(PBL_PLATFORM_CHALK)
-    mid_h = 48;
-    upper_h = (h - mid_h) / 2;
-    mx = 26;
-    int base_y = upper_h + (mid_h - 22 * 2) / 2 + 11;
-    r1y = base_y;
-    r2y = base_y + 22;
-    lx = 22;
-    rx = 84;
-#elif defined(PBL_PLATFORM_EMERY)
-    mx = 10;
-    upper_h = h / 3;
-    mid_h = h / 3;
-    r1y = upper_h + 22;
-    r2y = upper_h + 50;
-    lx = mx + 6;
-    rx = ((wt - ACTION_BAR_WIDTH) / 2) + 16;
-#else // PR2 / GABBRO
-    mid_h = 70;
-    upper_h = (h - mid_h) / 2;
-    mx = 30;
-    int base_y = upper_h + (mid_h - 32 * 2) / 2 + 15;
-    r1y = base_y;
-    r2y = base_y + 32;
-    lx = 36;
-    rx = 126;
-#endif
-
-#if defined(PBL_ROUND)
-    int active_w = wt;
-#else
-    int active_w = wt - ACTION_BAR_WIDTH;
-#endif
-
-    if (is_discard_confirm) {
-        graphics_draw_line(ctx, GPoint(mx, upper_h), GPoint(wt - ACTION_BAR_WIDTH - mx, upper_h));
-        GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-        graphics_draw_text(ctx, "DISCARD DATA?", font, GRect(0, upper_h + 4, active_w, 24), 0, GTextAlignmentCenter, NULL);
-        graphics_draw_text(ctx, "[SELECT] Discard", font, GRect(0, upper_h + (mid_h * 2) / 3, active_w, 24), 0, GTextAlignmentCenter, NULL);
-        graphics_draw_text(ctx, "[BACK] Cancel", font, GRect(0, upper_h + mid_h + 6, active_w, 24), 0, GTextAlignmentCenter, NULL);
-        return;
-    }
-
-    int fill_w = wt;
-    bool is_active = (app_state == 3);
-
-    if (is_active) {
-        graphics_context_set_fill_color(ctx, main_fg);
-        graphics_fill_rect(ctx, GRect(0, upper_h, fill_w, mid_h), 0, GCornerNone);
-        graphics_context_set_text_color(ctx, main_bg);
-        graphics_context_set_stroke_color(ctx, main_bg);
-    } else {
-        graphics_context_set_text_color(ctx, main_fg);
-        graphics_context_set_stroke_color(ctx, main_fg);
-    }
-
-#if IRON_OFFLINE_BUFFER_ENABLED
-    // BT切断中・ローカルオフライン計測時は中段をPebbleローカル計測値（HEART / STEPS / CLOCK）に切り替え
-    if (is_active && (comm_service_is_offline() || comm_service_is_local_offline_session())) {
-        MetricPageData offline_page;
-        build_offline_mid_page(&offline_page);
-        ui_metric_render_page(ctx, GRect(0, upper_h, active_w, mid_h), &offline_page, true, main_bg, main_fg, wt);
-        return;
-    }
-#endif
-
-    if (!graph_data_is_detail_mode(app_state)) {
-        const MidPageData *page = graph_data_get_current_mid_page();
-        if (page) {
-            ui_metric_render_page(ctx, GRect(0, upper_h, active_w, mid_h), page, true, main_bg, main_fg, wt);
-        }
-        return;
-    }
-
-    if (!is_active) {
-#if defined(PBL_PLATFORM_GABBRO)
-        int line_end_w = 206;
-#elif defined(PBL_PLATFORM_CHALK)
-        int line_end_w = 134;
-#else
-        int line_end_w = wt - ACTION_BAR_WIDTH - mx;
-#endif
-        graphics_draw_line(ctx, GPoint(mx, upper_h), GPoint(line_end_w, upper_h));
-        graphics_draw_line(ctx, GPoint(mx, upper_h + mid_h), GPoint(line_end_w, upper_h + mid_h));
-    }
-
-    graphics_context_set_fill_color(ctx, is_active ? main_bg : main_fg);
-    graphics_fill_circle(ctx, GPoint(lx, r1y), 3);
-    graphics_draw_line(ctx, GPoint(lx - 2, r1y + 2), GPoint(lx, r1y + 6));
-    graphics_draw_line(ctx, GPoint(lx + 2, r1y + 2), GPoint(lx, r1y + 6));
-    
-    graphics_fill_rect(ctx, GRect(rx - 1, r1y, 3, 5), 1, GCornerNone);
-    graphics_fill_circle(ctx, GPoint(rx + 2, r1y - 2), 1);
-    graphics_fill_circle(ctx, GPoint(rx, r1y - 3), 1);
-
-#if defined(PBL_HEALTH)
-    graphics_fill_circle(ctx, GPoint(lx - 2, r2y), 2);
-    graphics_fill_circle(ctx, GPoint(lx + 2, r2y), 2);
-    graphics_draw_line(ctx, GPoint(lx - 4, r2y + 1), GPoint(lx, r2y + 5));
-    graphics_draw_line(ctx, GPoint(lx + 4, r2y + 1), GPoint(lx, r2y + 5));
-#endif
-
-    graphics_draw_circle(ctx, GPoint(rx, r2y), 4);
-    graphics_draw_line(ctx, GPoint(rx, r2y), GPoint(rx, r2y - 2));
-    graphics_draw_line(ctx, GPoint(rx, r2y), GPoint(rx + 2, r2y));
+    // 4. 下段グラフモード
+    render_lower_graph(ctx, b, active_w);
 }
