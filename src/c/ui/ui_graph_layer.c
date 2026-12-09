@@ -67,29 +67,29 @@ static const GraphStyleSpec s_graph_specs[8] = {
     { .is_bar = false, .invert_y = false, .zero_is_bottom = false, .allow_non_positive = true,
       .clamp_min_zero = false, .flat_expand_both = true,
       .default_min = 0, .default_max = 100, .flat_delta = 10, .min_margin = 5,
-      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%dm", .label_width = 42 },
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%dm", .label_width = 48 },
     // 4: HR (折れ線・数値ラベル)
     { .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
       .default_min = 60, .default_max = 180, .flat_delta = 1, .min_margin = 5,
-      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 28 },
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 34 },
     // 5: CALORIES (棒グラフ・MAXラベル)
     { .is_bar = true, .zero_based_bar = true, .min_bar_height = false,
-      .label_mode = GRAPH_LABEL_MAX_STR, .label_width = 48 },
+      .label_mode = GRAPH_LABEL_MAX_STR, .label_width = 54 },
     // 6: CADENCE (折れ線・数値ラベル)
     { .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
       .default_min = 0, .default_max = 100, .flat_delta = 1, .min_margin = 5,
-      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 28 },
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 34 },
     // 7: POWER (折れ線・Wラベル)
     { .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
       .default_min = 0, .default_max = 200, .flat_delta = 10, .min_margin = 10,
-      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%dW", .label_width = 36 },
+      .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%dW", .label_width = 42 },
 };
 
 static const GraphStyleSpec s_graph_fallback_spec = {
     .is_bar = false, .invert_y = false, .zero_is_bottom = true, .clamp_min_zero = true,
     .use_fixed_margin = true,
     .default_min = 0, .default_max = 100, .flat_delta = 1, .min_margin = 5,
-    .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 28,
+    .label_mode = GRAPH_LABEL_NUMERIC_FMT, .label_fmt = "%d", .label_width = 34,
 };
 
 static void draw_line_plot(GContext *ctx, int pl, int bw, int base_y, int mah,
@@ -145,7 +145,7 @@ static void draw_bar_plot(GContext *ctx, int pl, int bw, int base_y, int mah,
 static void draw_side_labels(GContext *ctx, int active_w, int lbl_margin_r, int base_y,
                              const char *top_str, const char *bot_str, int lbl_w) {
     int lbl_x = active_w - lbl_w - (lbl_margin_r - 4);
-    GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+    GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
     if (top_str) {
         graphics_draw_text(ctx, top_str, font, GRect(lbl_x, 18, lbl_w, 16), 0, GTextAlignmentRight, NULL);
     }
@@ -188,7 +188,7 @@ static void render_lower_graph(GContext *ctx, GRect b, int active_w) {
 
     graphics_draw_text(ctx, graph_data_get_y_label(), fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
         GRect(lbl_margin_l, 4, active_w - lbl_margin_l - lbl_margin_r, 16), 0, GTextAlignmentLeft, NULL);
-    graphics_draw_text(ctx, graph_data_get_x_label(), fonts_get_system_font(FONT_KEY_GOTHIC_14),
+    graphics_draw_text(ctx, graph_data_get_x_label(), fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
         GRect(lbl_margin_l, 4, active_w - lbl_margin_l - lbl_margin_r, 16), 0, GTextAlignmentRight, NULL);
     if (graph_count <= 0) return;
 
