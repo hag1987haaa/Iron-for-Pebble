@@ -106,9 +106,6 @@ static char *s_time_sec_buf = NULL;
 static char *s_dist_buf = NULL;
 static char *s_hr_buf = NULL;
 static char *s_step_buf = NULL;
-static TextLayer *s_dist_layer = NULL;
-static TextLayer *s_hr_layer = NULL;
-static TextLayer *s_step_layer = NULL;
 static uint8_t *s_app_state_ptr = NULL;
 static bool *s_is_paused_ptr = NULL;
 static bool s_is_auto_paused = false;
@@ -319,7 +316,6 @@ void comm_service_clear_map_open_request(void) { s_map_open_requested = false; }
 void comm_service_set_ui_buffers(
     char *time_hour_buf, char *time_min_buf, char *time_sec_buf,
     char *dist_buf, char *hr_buf, char *step_buf,
-    TextLayer *dist_layer, TextLayer *hr_layer, TextLayer *step_layer,
     uint8_t *app_state_ptr, bool *is_paused_ptr, bool *is_long_workout_ptr,
     ActivityType *current_activity_ptr
 ) {
@@ -329,9 +325,6 @@ void comm_service_set_ui_buffers(
     s_dist_buf = dist_buf;
     s_hr_buf = hr_buf;
     s_step_buf = step_buf;
-    s_dist_layer = dist_layer;
-    s_hr_layer = hr_layer;
-    s_step_layer = step_layer;
     s_app_state_ptr = app_state_ptr;
     s_is_paused_ptr = is_paused_ptr;
     s_is_long_workout_ptr = is_long_workout_ptr;
@@ -741,7 +734,6 @@ void comm_service_save_local_offline_session(void) {
     comm_service_format_time_to_buffers(s_offline_meta.active_duration_sec);
     if (s_dist_buf) {
         snprintf(s_dist_buf, 16, "OFFLINE");
-        if (s_dist_layer) text_layer_set_text(s_dist_layer, s_dist_buf);
     }
     if (s_hr_buf) {
         uint8_t avg_hr = (s_offline_meta.hr_count > 0)
@@ -752,11 +744,9 @@ void comm_service_save_local_offline_session(void) {
         } else {
             snprintf(s_hr_buf, 16, "-- bpm");
         }
-        if (s_hr_layer) text_layer_set_text(s_hr_layer, s_hr_buf);
     }
     if (s_step_buf) {
         snprintf(s_step_buf, 16, "%d stp", (int)s_offline_meta.total_steps);
-        if (s_step_layer) text_layer_set_text(s_step_layer, s_step_buf);
     }
 
     // Persist immediately so closing the app never loses the finished workout
@@ -1244,7 +1234,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         else if (t->key == MESSAGE_KEY_DISTANCE) {
             if (s_dist_buf && t->type == TUPLE_CSTRING && t->length > 0) {
                 snprintf(s_dist_buf, 16, "%s", t->value->cstring);
-                if (s_dist_layer) text_layer_set_text(s_dist_layer, s_dist_buf);
+                should_update_ui = true;
             }
         }
         else if (t->key == KEY_STEPS) {
@@ -1259,13 +1249,13 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
                     if (ds >= 10000) snprintf(s_step_buf, 16, "%d.%dK", ds / 1000, (ds % 1000) / 100);
                     else snprintf(s_step_buf, 16, "%d", ds);
                 }
-                if (s_step_layer) text_layer_set_text(s_step_layer, s_step_buf);
+                should_update_ui = true;
             }
         }
         else if (t->key == KEY_HR && health_monitor_has_hr_sensor()) {
             if (s_hr_buf && t->type == TUPLE_CSTRING && t->length > 0) {
                 snprintf(s_hr_buf, 16, "%s", t->value->cstring);
-                if (s_hr_layer) text_layer_set_text(s_hr_layer, s_hr_buf);
+                should_update_ui = true;
             }
         }
         else if (t->key == MESSAGE_KEY_GRAPH_DATA) {

@@ -149,11 +149,7 @@ void ui_metric_render_page(GContext *ctx, GRect bounds, const MetricPageData *pa
     num_font = fonts_get_system_font(FONT_KEY_LECO_60_NUMBERS_AM_PM);
     val_y = y0 + (h / 2) - 34;
     val_h = 70;
-#elif defined(PBL_PLATFORM_BASALT) || defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT)
-    num_font = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-    val_y = y0 + (h / 2) - 22;
-    val_h = 48;
-#elif defined(PBL_PLATFORM_CHALK)
+#elif defined(PBL_PLATFORM_BASALT) || defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT) || defined(PBL_PLATFORM_CHALK)
     num_font = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
     val_y = y0 + (h / 2) - 22;
     val_h = 48;
@@ -169,7 +165,7 @@ void ui_metric_render_page(GContext *ctx, GRect bounds, const MetricPageData *pa
         GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
 }
 
-void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, GColor main_bg, GColor main_fg, bool is_discard_confirm) {
+void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, GColor main_bg, GColor main_fg, bool is_discard_confirm, const MidCockpitBuffers *cockpit) {
     GRect b = layer_get_bounds(layer);
     graphics_context_set_stroke_color(ctx, main_fg);
     graphics_context_set_fill_color(ctx, main_fg);
@@ -177,8 +173,11 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
 
     int wt = b.size.w;
     int h = b.size.h;
+    int content_w = wt - ACTION_BAR_WIDTH;
 
     int mx = 0, upper_h = 0, mid_h = 0, r1y = 0, r2y = 0, lx = 0, rx = 0;
+    int text_lx = 0, text_rx = 0, row1_y = 0, row2_y = 0, row_h = 0;
+    GFont mid_font = NULL;
 
 #if defined(PBL_PLATFORM_APLITE) || defined(PBL_PLATFORM_BASALT) || defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT)
     mx = (wt <= 144) ? 5 : 10;
@@ -187,7 +186,13 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     r1y = upper_h + 17;
     r2y = upper_h + 45;
     lx = mx + 6;
-    rx = ((wt - ACTION_BAR_WIDTH) / 2) + 10;
+    rx = (content_w / 2) + 10;
+    mid_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+    row_h = 28;
+    text_lx = 18;
+    text_rx = (content_w / 2) + 20;
+    row1_y = upper_h + 5;
+    row2_y = upper_h + 33;
 #elif defined(PBL_PLATFORM_CHALK)
     mid_h = 48;
     upper_h = (h - mid_h) / 2;
@@ -197,6 +202,12 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     r2y = base_y + 22;
     lx = 22;
     rx = 84;
+    mid_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+    row_h = 22;
+    text_lx = 28;
+    text_rx = 90;
+    row1_y = upper_h + (mid_h - row_h * 2) / 2 - 2;
+    row2_y = row1_y + row_h;
 #elif defined(PBL_PLATFORM_EMERY)
     mx = 10;
     upper_h = h / 3;
@@ -204,7 +215,13 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     r1y = upper_h + 22;
     r2y = upper_h + 50;
     lx = mx + 6;
-    rx = ((wt - ACTION_BAR_WIDTH) / 2) + 16;
+    rx = (content_w / 2) + 16;
+    mid_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+    row_h = 28;
+    text_lx = 32;
+    text_rx = (content_w / 2) + 26;
+    row1_y = upper_h + 5;
+    row2_y = upper_h + 33;
 #else // PR2 / GABBRO
     mid_h = 70;
     upper_h = (h - mid_h) / 2;
@@ -214,6 +231,12 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     r2y = base_y + 32;
     lx = 36;
     rx = 126;
+    mid_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+    row_h = 32;
+    text_lx = 44;
+    text_rx = 134;
+    row1_y = upper_h + (mid_h - row_h * 2) / 2 - 4;
+    row2_y = row1_y + row_h;
 #endif
 
 #if defined(PBL_ROUND)
@@ -293,4 +316,29 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     graphics_draw_circle(ctx, GPoint(rx, r2y), 4);
     graphics_draw_line(ctx, GPoint(rx, r2y), GPoint(rx, r2y - 2));
     graphics_draw_line(ctx, GPoint(rx, r2y), GPoint(rx + 2, r2y));
+
+    if (cockpit && mid_font) {
+        int tw_left = text_rx - text_lx - 2;
+        int tw_right = content_w - text_rx;
+        if (cockpit->dist) {
+            graphics_draw_text(ctx, cockpit->dist, mid_font,
+                GRect(text_lx, row1_y, tw_left, row_h),
+                GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+        }
+        if (cockpit->steps) {
+            graphics_draw_text(ctx, cockpit->steps, mid_font,
+                GRect(text_rx, row1_y, tw_right, row_h),
+                GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+        }
+        if (cockpit->hr && health_monitor_has_hr_sensor()) {
+            graphics_draw_text(ctx, cockpit->hr, mid_font,
+                GRect(text_lx, row2_y, tw_left, row_h),
+                GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+        }
+        if (cockpit->clock) {
+            graphics_draw_text(ctx, cockpit->clock, mid_font,
+                GRect(text_rx, row2_y, tw_right, row_h),
+                GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+        }
+    }
 }

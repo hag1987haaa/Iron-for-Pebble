@@ -17,8 +17,7 @@
    グローバル変数
    ========================================================== */
 static Window *s_main_window;
-static Layer *s_time_layer; 
-static TextLayer *s_clock_layer, *s_dist_layer, *s_hr_layer, *s_step_layer;
+static Layer *s_time_layer;
 static Layer *s_graph_layer, *s_mid_bg_layer;
 #if IRON_OFFLINE_BUFFER_ENABLED
 static Layer *s_bt_hazard_layer = NULL;
@@ -27,7 +26,6 @@ static ActionBarLayer *s_action_bar = NULL;
 
 static GFont s_font_huge_time;
 static GFont s_font_long_time;
-static GFont s_font_mid_data;
 
 static GColor s_current_main_bg, s_current_main_fg;
 
@@ -833,7 +831,13 @@ static void time_layer_update_callback(Layer *layer, GContext *ctx) {
 }
 
 static void mid_bg_layer_update_callback(Layer *layer, GContext *ctx) {
-    ui_mid_bg_layer_update_proc(layer, ctx, s_app_state, s_current_main_bg, s_current_main_fg, s_is_discard_confirm);
+    MidCockpitBuffers cockpit = {
+        .dist = s_dist_buf,
+        .steps = s_step_buf,
+        .hr = s_hr_buf,
+        .clock = s_clock_buf,
+    };
+    ui_mid_bg_layer_update_proc(layer, ctx, s_app_state, s_current_main_bg, s_current_main_fg, s_is_discard_confirm, &cockpit);
 }
 
 static void on_graph_dirty_request(void) {
@@ -898,34 +902,16 @@ static void update_ui_state(void) {
     hide_pickers = hide_pickers || ui_color_picker_is_active();
 #endif
 
-    // 中段コックピット背景・グラフ・ActionBarの完全非表示制御
+    // 中段コックピット・グラフ・ActionBarの完全非表示制御
     if (s_mid_bg_layer) layer_set_hidden(s_mid_bg_layer, hide_pickers);
     if (s_graph_layer) layer_set_hidden(s_graph_layer, hide_pickers || s_is_discard_confirm);
     // ActionBar is always kept visible with transparent background in map mode
-
-    // 中段テキストレイヤーの表示制御（BT切断中・ローカルオフライン計測時はオフライン専用表示のため非表示）
-    bool is_offline_workout = (s_app_state == 3) && (comm_service_is_offline() || comm_service_is_local_offline_session());
-    bool hide_mid = hide_pickers || s_is_discard_confirm || is_offline_workout || !graph_data_is_detail_mode(s_app_state);
-    if (s_dist_layer) layer_set_hidden(text_layer_get_layer(s_dist_layer), hide_mid);
-    if (s_step_layer) layer_set_hidden(text_layer_get_layer(s_step_layer), hide_mid);
-    if (!health_monitor_has_hr_sensor()) {
-        if (s_hr_layer) layer_set_hidden(text_layer_get_layer(s_hr_layer), true);
-    } else {
-        if (s_hr_layer) layer_set_hidden(text_layer_get_layer(s_hr_layer), hide_mid);
-    }
-    if (s_clock_layer) layer_set_hidden(text_layer_get_layer(s_clock_layer), hide_mid);
 
     // 上段時間レイヤーの表示制御（マップ表示中は完全に隠す）
     bool hide_time = ui_map_is_active();
     if (s_time_layer) {
         layer_set_hidden(s_time_layer, hide_time);
         layer_mark_dirty(s_time_layer);
-    }
-    
-    GColor mid_text_color = is_active ? s_current_main_bg : s_current_main_fg;
-    TextLayer *mid_tls[] = { s_clock_layer, s_dist_layer, s_hr_layer, s_step_layer };
-    for (uint32_t i = 0; i < ARRAY_LENGTH(mid_tls); i++) {
-        if (mid_tls[i]) text_layer_set_text_color(mid_tls[i], mid_text_color);
     }
 
     if (s_action_bar) {
@@ -982,10 +968,6 @@ static void update_ui_state(void) {
         
         if (s_graph_layer) layer_insert_above_sibling(s_graph_layer, action_bar_layer_get_layer(s_action_bar));
         if (s_time_layer) layer_insert_above_sibling(s_time_layer, s_mid_bg_layer);
-        TextLayer *tls[] = { s_dist_layer, s_step_layer, s_hr_layer, s_clock_layer };
-        for (uint32_t i = 0; i < ARRAY_LENGTH(tls); i++) {
-            if (tls[i]) layer_insert_above_sibling(text_layer_get_layer(tls[i]), s_mid_bg_layer);
-        }
     }
 
     if (s_mid_bg_layer) layer_mark_dirty(s_mid_bg_layer);
@@ -1011,9 +993,7 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
     clock_copy_time_string(s_clock_buf, 16);
     if (strcmp(s_clock_buf, last_clock_buf) != 0) {
         strcpy(last_clock_buf, s_clock_buf);
-        if (s_clock_layer) {
-            text_layer_set_text(s_clock_layer, s_clock_buf);
-        }
+        if (s_mid_bg_layer) layer_mark_dirty(s_mid_bg_layer);
         if (ui_map_is_active()) {
             ui_map_mark_dirty();
         }
@@ -1037,7 +1017,7 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
             last_hr_display = current_hr;
             if (current_hr < 30) snprintf(s_hr_buf, 16, "--");
             else snprintf(s_hr_buf, 16, "%d", current_hr);
-            if (s_hr_layer) text_layer_set_text(s_hr_layer, s_hr_buf);
+            if (s_mid_bg_layer) layer_mark_dirty(s_mid_bg_layer);
         }
     } else {
         if (last_hr_display != -2) {
@@ -1120,13 +1100,10 @@ static void main_window_load(Window *window) {
     int vm3 = 0, vc3 = 0, vs3 = 0;
     int vh5 = 0, vc1 = 0, vm5 = 0, vc2 = 0, vs5 = 0;
     int upper_h = 0, mid_h = 0, lower_h = 0;
-    int row1_y = 0, row2_y = 0;
-    int lx = 0, rx = 0, row_h = 0;
 
 #if defined(PBL_PLATFORM_APLITE)
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_32_BOLD_NUMBERS);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
     
     use_overlap = false;
     m3w = 42; c3w = 10; s3w = 42;
@@ -1139,14 +1116,10 @@ static void main_window_load(Window *window) {
     y5_base_m = y3_base_m;
     
     mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
-    row_h = 28;
-    lx = 18; rx = (active_w / 2) + 20;
-    row1_y = upper_h + 5; row2_y = upper_h + 33;
 
 #elif defined(PBL_PLATFORM_BASALT) || defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT)
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_38_BOLD_NUMBERS);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
     
     use_overlap = false;
     m3w = 52; c3w = 8; s3w = 52;
@@ -1159,14 +1132,10 @@ static void main_window_load(Window *window) {
     y5_base_m = y3_base_m + 4;
     
     mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
-    row_h = 28;
-    lx = 18; rx = (active_w / 2) + 20;
-    row1_y = upper_h + 5; row2_y = upper_h + 33;
 
 #elif defined(PBL_PLATFORM_CHALK)
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_20_BOLD_NUMBERS);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
     
     use_overlap = true;
     m3w = 60; c3w = 14; s3w = 60;
@@ -1183,17 +1152,10 @@ static void main_window_load(Window *window) {
     y5_base_h = upper_h - 26;
     offset_x3 = 10; // ActionBarと干渉しないよう少し左寄せ（横線x=26..134に揃える）
     offset_x5 = 3;  // 1時間超で秒とActionBarが衝突するのを回避(右端x<=138, ActionBarとのマージン14px)
-    
-    row_h = 22;
-    lx = 28;
-    rx = 90;
-    row1_y = upper_h + (mid_h - row_h * 2) / 2 - 2;
-    row2_y = row1_y + row_h;
 
 #elif defined(PBL_PLATFORM_EMERY)
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_60_NUMBERS_AM_PM);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
     
     use_overlap = true;
     m3w = 80; c3w = 16; s3w = 80;
@@ -1212,14 +1174,10 @@ static void main_window_load(Window *window) {
     offset_x5 = -6;
     
     mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
-    row_h = 28;
-    lx = 32; rx = (active_w / 2) + 26;
-    row1_y = upper_h + 5; row2_y = upper_h + 33;
 
 #elif defined(PBL_PLATFORM_GABBRO)
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_60_NUMBERS_AM_PM);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_38_BOLD_NUMBERS);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
     
     use_overlap = true;
     m3w = 80; c3w = 16; s3w = 80;
@@ -1236,16 +1194,9 @@ static void main_window_load(Window *window) {
     y5_base_h = upper_h - 46;
     offset_x3 = 20; // 画面中央(x=130)に配置: (active_w - t3)/2 + 20 = (220 - t3)/2 + 20 = (260 - t3)/2
     offset_x5 = -8; // 1時間超で秒とActionBarが衝突するのを回避(右端x<=202, ActionBarとのマージン28px)
-    
-    row_h = 32;
-    lx = 44;
-    rx = 134;
-    row1_y = upper_h + (mid_h - row_h * 2) / 2 - 4;
-    row2_y = row1_y + row_h;
 #else
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_32_BOLD_NUMBERS);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
     
     use_overlap = false;
     m3w = 60; c3w = 12; s3w = 60;
@@ -1258,9 +1209,6 @@ static void main_window_load(Window *window) {
     y5_base_m = y3_base_m + 4;
     
     mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
-    row_h = 28;
-    lx = 26; rx = (active_w / 2) + 20;
-    row1_y = upper_h + 5; row2_y = upper_h + 33;
 #endif
 
     s_graph_layer = layer_create(GRect(0, upper_h + mid_h, wt, lower_h));
@@ -1301,41 +1249,9 @@ static void main_window_load(Window *window) {
         s_rect_min_5 = GRect(sx5 + h5w + c1w, y5_base_m, m5w, r_h5);
     }
 
-    int tw_left = rx - lx - 2;
-    int tw_right = active_w - rx;
-
-    s_dist_layer = text_layer_create(GRect(lx, row1_y, tw_left, row_h));
-    s_step_layer = text_layer_create(GRect(rx, row1_y, tw_right, row_h));
-    s_hr_layer = text_layer_create(GRect(lx, row2_y, tw_left, row_h));
-    s_clock_layer = text_layer_create(GRect(rx, row2_y, tw_right, row_h));
-    
     s_time_layer = layer_create(GRect(0, 0, wt, upper_h));
     layer_set_update_proc(s_time_layer, time_layer_update_callback);
     layer_add_child(wl, s_time_layer);
-    
-    text_layer_set_font(s_dist_layer, s_font_mid_data);
-    text_layer_set_background_color(s_dist_layer, GColorClear);
-    text_layer_set_text_alignment(s_dist_layer, GTextAlignmentLeft);
-    text_layer_set_text(s_dist_layer, s_dist_buf);
-    layer_add_child(wl, text_layer_get_layer(s_dist_layer));
-    
-    text_layer_set_font(s_step_layer, s_font_mid_data);
-    text_layer_set_background_color(s_step_layer, GColorClear);
-    text_layer_set_text_alignment(s_step_layer, GTextAlignmentLeft);
-    text_layer_set_text(s_step_layer, s_step_buf);
-    layer_add_child(wl, text_layer_get_layer(s_step_layer));
-    
-    text_layer_set_font(s_hr_layer, s_font_mid_data);
-    text_layer_set_background_color(s_hr_layer, GColorClear);
-    text_layer_set_text_alignment(s_hr_layer, GTextAlignmentLeft);
-    text_layer_set_text(s_hr_layer, s_hr_buf);
-    layer_add_child(wl, text_layer_get_layer(s_hr_layer));
-    
-    text_layer_set_font(s_clock_layer, s_font_mid_data);
-    text_layer_set_background_color(s_clock_layer, GColorClear);
-    text_layer_set_text_alignment(s_clock_layer, GTextAlignmentLeft);
-    text_layer_set_text(s_clock_layer, s_clock_buf);
-    layer_add_child(wl, text_layer_get_layer(s_clock_layer));
 
 #if IRON_OFFLINE_BUFFER_ENABLED
 #if defined(PBL_PLATFORM_GABBRO)
@@ -1360,7 +1276,6 @@ static void main_window_load(Window *window) {
     comm_service_set_ui_buffers(
         s_time_hour_buf, s_time_min_buf, s_time_sec_buf,
         s_dist_buf, s_hr_buf, s_step_buf,
-        s_dist_layer, s_hr_layer, s_step_layer,
         &s_app_state, &s_is_paused, &s_is_long_workout,
         &s_current_activity
     );
@@ -1397,11 +1312,6 @@ static void main_window_unload(Window *window) {
     }
 #endif
     if (s_time_layer) layer_destroy(s_time_layer);
-    TextLayer *destroy_tls[] = { s_clock_layer, s_dist_layer, s_step_layer, s_hr_layer };
-    for (uint32_t i = 0; i < ARRAY_LENGTH(destroy_tls); i++) {
-        if (destroy_tls[i]) text_layer_destroy(destroy_tls[i]);
-    }
-    
     if (s_mid_bg_layer) layer_destroy(s_mid_bg_layer);
     if (s_graph_layer) layer_destroy(s_graph_layer);
     if (s_action_bar) action_bar_layer_destroy(s_action_bar);
