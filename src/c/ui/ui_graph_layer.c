@@ -256,7 +256,7 @@ static void render_lower_graph(GContext *ctx, GRect b, int active_w) {
 // 下段表示のメインディスパッチャ
 // 優先順位: 1. マーキー/通知 -> 2. オフラインバッファ -> 3. 下段数値ページ -> 4. 下段グラフ
 void ui_graph_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state, GColor fg_color) {
-    if (app_state < 3 && app_state != 6) return;
+    if (app_state < 3) return;
     // 1. マーキー・カスタム通知表示中は下段描画を譲る
     if (ui_marquee_is_active()) return;
 

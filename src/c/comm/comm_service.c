@@ -107,7 +107,6 @@ static char *s_dist_buf = NULL;
 static char *s_hr_buf = NULL;
 static char *s_step_buf = NULL;
 static uint8_t *s_app_state_ptr = NULL;
-static bool *s_is_paused_ptr = NULL;
 static bool s_is_auto_paused = false;
 
 bool comm_service_is_auto_paused(void) {
@@ -316,7 +315,7 @@ void comm_service_clear_map_open_request(void) { s_map_open_requested = false; }
 void comm_service_set_ui_buffers(
     char *time_hour_buf, char *time_min_buf, char *time_sec_buf,
     char *dist_buf, char *hr_buf, char *step_buf,
-    uint8_t *app_state_ptr, bool *is_paused_ptr, bool *is_long_workout_ptr,
+    uint8_t *app_state_ptr, bool *is_long_workout_ptr,
     ActivityType *current_activity_ptr
 ) {
     s_time_hour_buf = time_hour_buf;
@@ -326,7 +325,6 @@ void comm_service_set_ui_buffers(
     s_hr_buf = hr_buf;
     s_step_buf = step_buf;
     s_app_state_ptr = app_state_ptr;
-    s_is_paused_ptr = is_paused_ptr;
     s_is_long_workout_ptr = is_long_workout_ptr;
     s_current_activity_ptr = current_activity_ptr;
 }
@@ -948,7 +946,6 @@ void comm_service_restore_session_state(void) {
 #endif
 
     if (s_app_state_ptr) *s_app_state_ptr = 3;
-    if (s_is_paused_ptr) *s_is_paused_ptr = false;
 }
 #else
 void comm_service_record_health_sample(const HealthMonitorSample *sample) {
@@ -1127,7 +1124,6 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         if (new_state != 4) {
             s_is_auto_paused = false;
         }
-        if (s_is_paused_ptr) *s_is_paused_ptr = (new_state != 3);
         if (prev_state != new_state) {
             *s_app_state_ptr = new_state;
             if (new_state == 1 || new_state == 2) {
@@ -1211,9 +1207,8 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
             if (raw && strlen(raw) >= 5 && s_time_min_buf && s_time_sec_buf) {
                 uint32_t rx_sec = parse_formatted_time(raw);
                 uint8_t state = s_app_state_ptr ? *s_app_state_ptr : 0;
-                bool is_paused = s_is_paused_ptr ? *s_is_paused_ptr : false;
                 
-                if (state == 3 && !is_paused) {
+                if (state == 3) {
                     // 計測中：ウォッチ側RTCで毎秒ジャストに自律カウントアップするため、
                     // スマホからのパケットによるジッター（ゆらぎ）を遮断する。
                     // 誤差が2秒以上ある場合（リセット、スキップ、長時間のドリフト）のみ同期補正

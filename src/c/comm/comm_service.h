@@ -36,7 +36,7 @@ void comm_service_format_time_to_buffers(uint32_t total_sec);
 void comm_service_set_ui_buffers(
     char *time_hour_buf, char *time_min_buf, char *time_sec_buf,
     char *dist_buf, char *hr_buf, char *step_buf,
-    uint8_t *app_state_ptr, bool *is_paused_ptr, bool *is_long_workout_ptr,
+    uint8_t *app_state_ptr, bool *is_long_workout_ptr,
     ActivityType *current_activity_ptr
 );
 

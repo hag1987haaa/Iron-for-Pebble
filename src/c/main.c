@@ -34,9 +34,6 @@ static char s_clock_buf[16] = "--:--", s_dist_buf[16] = "--", s_hr_buf[16] = "--
 static uint8_t s_app_state = 0;
 static bool s_show_activity_name_in_header = true;
 static uint8_t s_header_toggle_sec = 0; 
-static bool s_is_paused = true;
-static bool s_is_small_screen = false;
-static bool s_is_round_screen = false;
 static bool s_is_long_workout = false;
 
 static ActivityType s_current_activity = ACTIVITY_RUNNING;
@@ -272,7 +269,6 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
         // IDLE時にUPを押したら即座に状態1(SEARCHING GPS...)へ楽観的UI更新
         // BT接続中ならまずAndroid起動を最優先（最大3回ノック）する
         s_app_state = 1;
-        s_is_paused = true;
         comm_service_begin_phone_wakeup();
         update_ui_state();
     } else if (s_app_state == 1) {
@@ -293,7 +289,6 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
             // オフライン表示(ストライプバー+案内)確認後の2回目UPでウォッチ単独スタート
             comm_service_start_local_offline_session(s_current_activity);
             s_app_state = 3;
-            s_is_paused = false;
             update_ui_state();
             vibes_short_pulse();
             return;
@@ -302,14 +297,12 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
     } else if (s_app_state == 2) {
         // READY時にUPを押したら即座に状態3(ACTIVE)へ楽観的UI更新
         s_app_state = 3;
-        s_is_paused = false;
         update_ui_state();
     }
 #if IRON_OFFLINE_BUFFER_ENABLED
     else if (s_app_state == 3 && (comm_service_is_local_offline_session() || comm_service_is_offline())) {
         // オフライン計測中: UPで一時停止
         s_app_state = 4;
-        s_is_paused = true;
         comm_service_pause_local_offline_session();
         update_ui_state();
         if (!comm_service_is_local_offline_session()) {
@@ -320,7 +313,6 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
     } else if (s_app_state == 4 && (comm_service_is_local_offline_session() || comm_service_is_offline())) {
         // オフライン一時停止中: UPで再開
         s_app_state = 3;
-        s_is_paused = false;
         comm_service_resume_local_offline_session();
         update_ui_state();
         if (!comm_service_is_local_offline_session()) {
@@ -332,12 +324,14 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
         // オフライン終了確認中: UPで保存確定 -> RESULT(6)へ遷移してAndroid同期を開始
         comm_service_save_local_offline_session();
         s_app_state = 6;
-        s_is_paused = true;
         update_ui_state();
         vibes_short_pulse();
         return;
     }
 #endif
+
+    // RESULT画面(6)はUPに機能が割り当てられていないため無視
+    if (s_app_state == 6) return;
 
     comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
     vibes_short_pulse();
@@ -399,7 +393,6 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
             comm_service_discard_local_offline_session();
             s_is_discard_confirm = false;
             s_app_state = 0;
-            s_is_paused = true;
             update_ui_state();
             vibes_short_pulse();
             return;
@@ -439,7 +432,6 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
         // オフライン一時停止中: SELECTで終了確認(FINISHED=5)へ
         comm_service_finish_local_offline_session();
         s_app_state = 5;
-        s_is_paused = true;
         update_ui_state();
         if (!comm_service_is_local_offline_session()) {
             comm_service_send_button_event(EVENT_BUTTON_SELECT_CLICK);
@@ -451,7 +443,6 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
         // RESULT画面: SELECTで即座にIDLE(0)へ戻る
         // （オフライン保存の同期完了後はAndroid側がすでにIDLEのため、ウォッチ側で確実にリセットする）
         s_app_state = 0;
-        s_is_paused = true;
         comm_service_reset_elapsed_seconds();
         update_ui_state();
         if (!comm_service_is_offline() && !comm_service_has_completed_offline_session()) {
@@ -677,7 +668,7 @@ static bool is_bt_hazard_animating(void) {
     bool has_pending = has_unsent_telemetry_for_hazard();
     // バッファ同期中、またはワークアウト計測中(非ポーズ)のオフライン記録中はアニメーションする。
     bool is_syncing = (!is_offline && !is_local_offline && has_pending);
-    bool is_active_offline_recording = (s_app_state == 3 && !s_is_paused && (is_offline || is_local_offline));
+    bool is_active_offline_recording = (s_app_state == 3 && (is_offline || is_local_offline));
     return is_syncing || is_active_offline_recording;
 }
 
@@ -764,6 +755,21 @@ static void on_graph_dirty_request(void) {
 static void update_ui_state(void) {
     if (s_app_state != 5) {
         s_is_discard_confirm = false;
+    }
+
+    // スマホ側等から計測開始・遷移(ACTIVE以降)になった場合、開いたままの設定ピッカーを自動クローズ
+    if (s_app_state >= 3) {
+        bool closed_picker = false;
+        if (ui_intermediate_menu_is_active()) { ui_intermediate_menu_destroy(); closed_picker = true; }
+        if (ui_activity_picker_is_active()) { ui_activity_picker_destroy(); closed_picker = true; }
+        if (ui_course_picker_is_active()) { ui_course_picker_destroy(); closed_picker = true; }
+#if defined(PBL_COLOR)
+        if (ui_color_picker_is_active()) { ui_color_picker_destroy(); closed_picker = true; }
+#endif
+        if (closed_picker && s_action_bar && s_main_window) {
+            action_bar_layer_remove_from_window(s_action_bar);
+            action_bar_layer_add_to_window(s_action_bar, s_main_window);
+        }
     }
 
     GColor pc = GColorWhite;
@@ -865,12 +871,12 @@ static void update_ui_state(void) {
         }
     }
 
-    if (!ui_marquee_is_custom()) {
-        if ((s_app_state < 3 || s_app_state >= 4) && !hide_pickers && !s_is_discard_confirm) {
-            ui_marquee_trigger(s_app_state, s_current_main_fg, s_current_main_bg);
-        } else {
-            ui_marquee_destroy();
-        }
+    // ピッカー／マップ／破棄確認中はマーキーを強制非表示。
+    // それ以外は ui_marquee_trigger に委譲し、カスタム通知中も内部の s_current_app_state を最新に同期する。
+    if (hide_pickers || s_is_discard_confirm) {
+        ui_marquee_destroy_force();
+    } else {
+        ui_marquee_trigger(s_app_state, s_current_main_fg, s_current_main_bg);
     }
     
     if (s_mid_bg_layer && s_action_bar) {
@@ -947,7 +953,7 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
     }
 #endif
 
-    if (s_app_state == 3 && !s_is_paused) {
+    if (s_app_state == 3) {
         // 計測中かつ非ポーズ時：ウォッチ側のハードウェアRTC（毎秒ジャスト）で
         // 規則正しく等間隔に +1秒 して描画を更新する。
         // これによりBluetoothパケットの到着揺らぎ（ジッター）に左右されず、滑らかに時計が進む。
@@ -986,13 +992,6 @@ static void main_window_load(Window *window) {
     GRect b = layer_get_bounds(wl);
     int wt = b.size.w;
     int h = b.size.h;
-
-    s_is_small_screen = (wt <= 144 && h <= 168);
-#if defined(PBL_ROUND)
-    s_is_round_screen = true;
-#else
-    s_is_round_screen = (wt == 180 && h == 180) || (wt == 260 && h == 260); 
-#endif
 
     s_action_bar = action_bar_layer_create();
     action_bar_layer_set_click_config_provider(s_action_bar, click_config_provider);
@@ -1047,7 +1046,7 @@ static void main_window_load(Window *window) {
     comm_service_set_ui_buffers(
         s_time_hour_buf, s_time_min_buf, s_time_sec_buf,
         s_dist_buf, s_hr_buf, s_step_buf,
-        &s_app_state, &s_is_paused, &s_is_long_workout,
+        &s_app_state, &s_is_long_workout,
         &s_current_activity
     );
 
