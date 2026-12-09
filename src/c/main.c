@@ -752,13 +752,14 @@ static void time_layer_update_callback(Layer *layer, GContext *ctx) {
         const char *act_name = ui_activity_picker_get_name_by_id((uint8_t)s_current_activity);
         int box_h = 38;
 #if defined(PBL_PLATFORM_CHALK)
+        box_h = 34;
         int box_y = b.size.h - box_h - 4;
-        int box_x = 30;
-        int box_w = active_w - 60;
+        int box_x = 26;
+        int box_w = 108;
 #elif defined(PBL_PLATFORM_GABBRO)
         int box_y = b.size.h - box_h - 6;
-        int box_x = 28;
-        int box_w = active_w - 56;
+        int box_x = 30;
+        int box_w = 176;
 #else
         int box_y = (b.size.h - box_h) / 2;
         int box_x = 2;
@@ -964,7 +965,7 @@ static void update_ui_state(void) {
     }
 
     if (!ui_marquee_is_custom()) {
-        if ((s_app_state < 3 || s_app_state >= 5) && !hide_pickers && !s_is_discard_confirm) {
+        if ((s_app_state < 3 || s_app_state >= 4) && !hide_pickers && !s_is_discard_confirm) {
             ui_marquee_trigger(s_app_state, s_current_main_fg, s_current_main_bg);
         } else {
             ui_marquee_destroy();
@@ -1164,7 +1165,7 @@ static void main_window_load(Window *window) {
 #elif defined(PBL_PLATFORM_CHALK)
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_20_BOLD_NUMBERS);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
     
     use_overlap = true;
     m3w = 60; c3w = 14; s3w = 60;
@@ -1174,19 +1175,18 @@ static void main_window_load(Window *window) {
     vh5 = 28; vc1 = 0; vm5 = 52; vc2 = 6; vs5 = 52;
     
     r_h3 = 50; r_h5 = 50;
-    mid_h = 45; upper_h = (h - mid_h) / 2; lower_h = h - mid_h - upper_h;
+    mid_h = 48; upper_h = (h - mid_h) / 2; lower_h = h - mid_h - upper_h;
     
     y3_base_m = upper_h - 48; 
     y5_base_m = upper_h - 48; 
     y5_base_h = upper_h - 26;
-    offset_x3 = 20; // 画面中央(x=90)に配置: (active_w - t3)/2 + 20 = (140 - t3)/2 + 20 = (180 - t3)/2
+    offset_x3 = 10; // ActionBarと干渉しないよう少し左寄せ（横線x=26..134に揃える）
     offset_x5 = 3;  // 1時間超で秒とActionBarが衝突するのを回避(右端x<=138, ActionBarとのマージン14px)
     
-    row_h = 18;
-    int mx = 20;
-    lx = mx - 4 + 8; 
-    rx = (active_w / 2) + 16 + 8;
-    row1_y = upper_h + (mid_h - row_h * 2) / 2 + 2;
+    row_h = 22;
+    lx = 28;
+    rx = 90;
+    row1_y = upper_h + (mid_h - row_h * 2) / 2 - 2;
     row2_y = row1_y + row_h;
 
 #elif defined(PBL_PLATFORM_EMERY)
@@ -1218,7 +1218,7 @@ static void main_window_load(Window *window) {
 #elif defined(PBL_PLATFORM_GABBRO)
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_60_NUMBERS_AM_PM);
     s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_38_BOLD_NUMBERS);
-    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+    s_font_mid_data = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
     
     use_overlap = true;
     m3w = 80; c3w = 16; s3w = 80;
@@ -1228,7 +1228,7 @@ static void main_window_load(Window *window) {
     vh5 = 52; vc1 = 2; vm5 = 72; vc2 = 10; vs5 = 72;
     
     r_h3 = 72; r_h5 = 72;
-    mid_h = 65; upper_h = (h - mid_h) / 2; lower_h = h - mid_h - upper_h;
+    mid_h = 70; upper_h = (h - mid_h) / 2; lower_h = h - mid_h - upper_h;
     
     y3_base_m = upper_h - 68; 
     y5_base_m = upper_h - 68; 
@@ -1236,11 +1236,10 @@ static void main_window_load(Window *window) {
     offset_x3 = 20; // 画面中央(x=130)に配置: (active_w - t3)/2 + 20 = (220 - t3)/2 + 20 = (260 - t3)/2
     offset_x5 = -8; // 1時間超で秒とActionBarが衝突するのを回避(右端x<=202, ActionBarとのマージン28px)
     
-    row_h = 28;
-    int mx = 30;
-    lx = mx + 10 + 8;
-    rx = (active_w / 2) + 22 + 8;
-    row1_y = upper_h + (mid_h - row_h * 2) / 2 - 2;
+    row_h = 32;
+    lx = 44;
+    rx = 134;
+    row1_y = upper_h + (mid_h - row_h * 2) / 2 - 4;
     row2_y = row1_y + row_h;
 #else
     s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);

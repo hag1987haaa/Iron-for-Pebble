@@ -173,7 +173,7 @@ static void anim_stopped_handler(Animation *animation, bool finished, void *cont
         property_animation_destroy(anim_to_destroy);
     }
     
-    if (finished && (s_current_app_state == 5 || s_current_app_state == 6)) {
+    if (finished && (s_current_app_state == 4 || s_current_app_state == 5 || s_current_app_state == 6)) {
         ui_marquee_destroy();
         if (s_marquee_timer) app_timer_cancel(s_marquee_timer);
         s_marquee_timer = app_timer_register(5000, marquee_timer_callback, NULL);
@@ -192,7 +192,7 @@ static void marquee_timer_callback(void *context) {
 static void custom_msg_timer_callback(void *context) {
     s_marquee_timer = NULL;
     s_is_custom_marquee = false;
-    if (s_current_app_state == 5 || s_current_app_state == 6) {
+    if (s_current_app_state == 4 || s_current_app_state == 5 || s_current_app_state == 6) {
         ui_marquee_destroy_force();
         s_marquee_timer = app_timer_register(5000, marquee_timer_callback, NULL);
     } else if (s_current_app_state < 3) {
@@ -304,6 +304,9 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
     };
 
     const char *msg = (app_state < 7) ? s_state_msgs[app_state] : NULL;
+    if (app_state == 4) {
+        msg = comm_service_is_auto_paused() ? "AUTO PAUSED" : "MANUAL PAUSE";
+    }
 #if IRON_OFFLINE_BUFFER_ENABLED
     if (app_state == 1) {
         if (comm_service_is_waking_phone()) {
@@ -330,7 +333,7 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
         s_current_fg = fg_color;
         s_current_bg = bg_color;
         if (s_msg_layer) text_layer_set_text_color(s_msg_layer, s_current_fg);
-        if (s_msg_container_layer) layer_mark_dirty(s_msg_container_layer);
+        if (s_msg_container_layer && s_is_marquee_visible) layer_mark_dirty(s_msg_container_layer);
         return;
     }
 
@@ -339,7 +342,7 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
     s_current_app_state = app_state;
     s_current_state_msg = msg;
 
-    if (s_current_app_state == 3 || s_current_app_state == 4) {
+    if (s_current_app_state == 3) {
         ui_marquee_destroy();
         return;
     }
@@ -350,7 +353,8 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
     show_marquee_layers();
     if (!s_msg_layer || !s_msg_container_layer || !s_window) return;
     
-    text_layer_set_font(s_msg_layer, get_default_marquee_font());
+    GFont marquee_font = get_default_marquee_font();
+    text_layer_set_font(s_msg_layer, marquee_font);
     text_layer_set_text(s_msg_layer, msg);
     text_layer_set_text_color(s_msg_layer, s_current_fg);
     text_layer_set_text_alignment(s_msg_layer, GTextAlignmentLeft);
@@ -361,16 +365,27 @@ void ui_marquee_trigger(uint8_t app_state, GColor fg_color, GColor bg_color) {
 #else
     int w = layer_get_bounds(wl).size.w - ACTION_BAR_WIDTH;
 #endif
-    int text_w = 450;
-    
     int mh = layer_get_bounds(s_msg_container_layer).size.h;
+    // 文字の実描画幅を計測し、文字が左端を抜け切った瞬間にアニメーション終了→即座に帯を消す
+    GSize text_sz = graphics_text_layout_get_content_size(
+        msg, marquee_font, GRect(0, 0, 500, mh + 10),
+        GTextOverflowModeWordWrap, GTextAlignmentLeft);
+    int text_w = text_sz.w + 8;
+    if (text_w < 40) text_w = 40;
+    if (text_w > 480) text_w = 480;
+
     GRect start = GRect(w, -2, text_w, mh);
     GRect finish = GRect(-text_w, -2, text_w, mh);
+
+    // 画面幅＋文字幅に応じた一定速度（約100px/秒）でスクロールし、不要な空白待ちを無くす
+    int duration_ms = ((w + text_w) * 1000) / 100;
+    if (duration_ms < 2200) duration_ms = 2200;
+    if (duration_ms > 5000) duration_ms = 5000;
     
     s_marquee_anim = property_animation_create_layer_frame(text_layer_get_layer(s_msg_layer), &start, &finish);
     if (s_marquee_anim) {
         Animation *anim = property_animation_get_animation(s_marquee_anim);
-        animation_set_duration(anim, 4500);
+        animation_set_duration(anim, duration_ms);
         animation_set_curve(anim, AnimationCurveLinear);
         animation_set_handlers(anim, (AnimationHandlers) { .stopped = anim_stopped_handler }, NULL);
         animation_schedule(anim);

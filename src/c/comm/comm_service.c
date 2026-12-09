@@ -111,6 +111,11 @@ static TextLayer *s_hr_layer = NULL;
 static TextLayer *s_step_layer = NULL;
 static uint8_t *s_app_state_ptr = NULL;
 static bool *s_is_paused_ptr = NULL;
+static bool s_is_auto_paused = false;
+
+bool comm_service_is_auto_paused(void) {
+    return s_is_auto_paused;
+}
 static bool *s_is_long_workout_ptr = NULL;
 static ActivityType *s_current_activity_ptr = NULL;
 static bool s_map_open_requested = false;
@@ -1129,6 +1134,9 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
     if (t_state && s_app_state_ptr) {
         uint8_t prev_state = *s_app_state_ptr;
         uint8_t new_state = (uint8_t)app_get_int_from_tuple(t_state);
+        if (new_state != 4) {
+            s_is_auto_paused = false;
+        }
         if (s_is_paused_ptr) *s_is_paused_ptr = (new_state != 3);
         if (prev_state != new_state) {
             *s_app_state_ptr = new_state;
@@ -1368,6 +1376,20 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         } else if (received_cmd == 22) {
             trigger_sunshine_theme();
             if (!display_msg) display_msg = "HR TOO LOW!";
+        } else if (received_cmd == 23) {
+            s_is_auto_paused = true;
+            cancel_vibe_chain();
+            vibes_short_pulse();
+            if (!display_msg) display_msg = "AUTO PAUSED";
+        } else if (received_cmd == 24) {
+            s_is_auto_paused = false;
+            cancel_vibe_chain();
+            vibes_double_pulse();
+            if (!display_msg) display_msg = "AUTO RESUMED";
+        } else if (received_cmd == 25) {
+            cancel_vibe_chain();
+            vibes_double_pulse();
+            if (!display_msg) display_msg = "Still paused? :)";
         } else if (received_cmd == 30) {
             ui_mic_visualizer_start(NULL);
         } else if (received_cmd == 31) {

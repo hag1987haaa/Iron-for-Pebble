@@ -442,14 +442,14 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     lx = mx + 6;
     rx = ((wt - ACTION_BAR_WIDTH) / 2) + 10;
 #elif defined(PBL_PLATFORM_CHALK)
-    mid_h = 45;
+    mid_h = 48;
     upper_h = (h - mid_h) / 2;
-    mx = 20;
-    int base_y = upper_h + (mid_h - 18 * 2) / 2 + 9;
+    mx = 26;
+    int base_y = upper_h + (mid_h - 22 * 2) / 2 + 11;
     r1y = base_y;
-    r2y = base_y + 18;
-    lx = mx - 4;
-    rx = ((wt - ACTION_BAR_WIDTH) / 2) + 16;
+    r2y = base_y + 22;
+    lx = 22;
+    rx = 84;
 #elif defined(PBL_PLATFORM_EMERY)
     mx = 10;
     upper_h = h / 3;
@@ -459,14 +459,14 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     lx = mx + 6;
     rx = ((wt - ACTION_BAR_WIDTH) / 2) + 16;
 #else // PR2 / GABBRO
-    mid_h = 65;
+    mid_h = 70;
     upper_h = (h - mid_h) / 2;
     mx = 30;
-    int base_y = upper_h + (mid_h - 28 * 2) / 2 + 12;
+    int base_y = upper_h + (mid_h - 32 * 2) / 2 + 15;
     r1y = base_y;
-    r2y = base_y + 28;
-    lx = mx + 10;
-    rx = ((wt - ACTION_BAR_WIDTH) / 2) + 22;
+    r2y = base_y + 32;
+    lx = 36;
+    rx = 126;
 #endif
 
 #if defined(PBL_ROUND)
@@ -516,7 +516,13 @@ void ui_mid_bg_layer_update_proc(Layer *layer, GContext *ctx, uint8_t app_state,
     }
 
     if (!is_active) {
+#if defined(PBL_PLATFORM_GABBRO)
+        int line_end_w = 206;
+#elif defined(PBL_PLATFORM_CHALK)
+        int line_end_w = 134;
+#else
         int line_end_w = wt - ACTION_BAR_WIDTH - mx;
+#endif
         graphics_draw_line(ctx, GPoint(mx, upper_h), GPoint(line_end_w, upper_h));
         graphics_draw_line(ctx, GPoint(mx, upper_h + mid_h), GPoint(line_end_w, upper_h + mid_h));
     }
