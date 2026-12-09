@@ -59,7 +59,7 @@ void ui_color_picker_create(Window *window, ActionBarLayer *action_bar, GColor m
 #if defined(PBL_ROUND)
     int w = b.size.w;
     int h = b.size.h;
-    int mid_h = (w >= 260) ? 65 : 45;
+    int mid_h = (w >= 260) ? 70 : 48;
     int upper_h = (h - mid_h) / 2;
     s_color_picker_layer = layer_create(GRect(0, upper_h, w, h - upper_h));
 #else

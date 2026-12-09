@@ -13,6 +13,11 @@ static const char* const s_menu_labels[INTERMEDIATE_MENU_COUNT] = {
     "Courses",
     "Custom Color"
 };
+#elif defined(PBL_PLATFORM_APLITE)
+#define INTERMEDIATE_MENU_COUNT 1
+static const char* const s_menu_labels[INTERMEDIATE_MENU_COUNT] = {
+    "Activity Type"
+};
 #else
 #define INTERMEDIATE_MENU_COUNT 2
 static const char* const s_menu_labels[INTERMEDIATE_MENU_COUNT] = {
@@ -64,7 +69,7 @@ void ui_intermediate_menu_create(Window *window, ActionBarLayer *action_bar, GCo
 #if defined(PBL_ROUND)
     int w = b.size.w;
     int h = b.size.h;
-    int mid_h = (w >= 260) ? 65 : 45;
+    int mid_h = (w >= 260) ? 70 : 48;
     int upper_h = (h - mid_h) / 2;
     s_intermediate_layer = layer_create(GRect(0, upper_h, w, h - upper_h));
 #else

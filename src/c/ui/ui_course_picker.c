@@ -2,6 +2,8 @@
 #include "ui_course_picker.h"
 #include <string.h>
 
+#if !defined(PBL_PLATFORM_APLITE)
+
 static Layer *s_course_picker_layer = NULL;
 static bool s_is_course_picking = false;
 static int8_t s_selected_course_idx = 0;
@@ -136,28 +138,6 @@ void ui_course_picker_save(void) {
     persist_write_data(PK_COURSES_DATA, s_courses, sizeof(s_courses));
 }
 
-int ui_course_picker_get_count(void) {
-    return s_course_count;
-}
-
-const CourseItem* ui_course_picker_get_courses(void) {
-    return s_courses;
-}
-
-void ui_course_picker_set_course(int idx, int id, const char *name, bool is_enabled) {
-    if (idx < 0 || idx >= MAX_COURSES) return;
-    s_courses[idx].id = id;
-    if (name) {
-        strncpy(s_courses[idx].name, name, COURSE_NAME_LEN - 1);
-        s_courses[idx].name[COURSE_NAME_LEN - 1] = '\0';
-    }
-    s_courses[idx].is_enabled = is_enabled;
-    if (idx >= s_course_count) {
-        s_course_count = idx + 1;
-    }
-    ui_course_picker_save();
-}
-
 // Androidからの一括区切り文字列("1,NAME1|0,NAME2...")のパース＆一括保存
 void ui_course_picker_parse_and_set(const char *data_str) {
     if (!data_str) return;
@@ -288,7 +268,7 @@ void ui_course_picker_create(Window *window, ActionBarLayer *action_bar, GColor 
 #if defined(PBL_ROUND)
     int w = b.size.w;
     int h = b.size.h;
-    int mid_h = (w >= 260) ? 65 : 45;
+    int mid_h = (w >= 260) ? 70 : 48;
     int upper_h = (h - mid_h) / 2;
     s_course_picker_layer = layer_create(GRect(0, upper_h, w, h - upper_h));
 #else
@@ -376,10 +356,10 @@ void ui_course_picker_handle_select(void) {
 void ui_course_picker_update_colors(GColor main_bg, GColor main_fg) {
     s_current_bg = main_bg;
     s_current_fg = main_fg;
-#if !defined(PBL_PLATFORM_APLITE)
     if (s_marquee_text_layer) {
         text_layer_set_text_color(s_marquee_text_layer, s_current_bg);
     }
-#endif
     if (s_course_picker_layer) layer_mark_dirty(s_course_picker_layer);
 }
+
+#endif

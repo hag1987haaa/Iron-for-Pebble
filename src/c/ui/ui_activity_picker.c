@@ -69,16 +69,6 @@ void ui_activity_picker_save(void) {
     persist_write_int(PK_ACTIVITIES_VERSION, s_activities_version);
 }
 
-int ui_activity_picker_get_count(void) {
-    if (s_activity_count == 0) ui_activity_picker_init();
-    return s_activity_count;
-}
-
-const ActivityItem* ui_activity_picker_get_activities(void) {
-    if (s_activity_count == 0) ui_activity_picker_init();
-    return s_activities;
-}
-
 bool ui_activity_picker_is_valid_id(uint8_t id) {
     if (s_activity_count == 0) ui_activity_picker_init();
     for (int i = 0; i < s_activity_count; i++) {
@@ -193,7 +183,7 @@ void ui_activity_picker_create(Window *window, ActionBarLayer *action_bar, Activ
 #if defined(PBL_ROUND)
     int w = b.size.w;
     int h = b.size.h;
-    int mid_h = (w >= 260) ? 65 : 45;
+    int mid_h = (w >= 260) ? 70 : 48;
     int upper_h = (h - mid_h) / 2;
     s_activity_picker_layer = layer_create(GRect(0, upper_h, w, h - upper_h));
 #else
