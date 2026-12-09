@@ -10,6 +10,7 @@
 #include "ui/ui_course_picker.h"
 #include "ui/ui_graph_layer.h"
 #include "ui/ui_mid_layer.h"
+#include "ui/ui_upper_layer.h"
 #include "ui/ui_mic_visualizer.h"
 #include "sensor/health_monitor.h"
 
@@ -23,9 +24,6 @@ static Layer *s_graph_layer, *s_mid_bg_layer;
 static Layer *s_bt_hazard_layer = NULL;
 #endif
 static ActionBarLayer *s_action_bar = NULL;
-
-static GFont s_font_huge_time;
-static GFont s_font_long_time;
 
 static GColor s_current_main_bg, s_current_main_fg;
 
@@ -43,8 +41,6 @@ static bool s_is_long_workout = false;
 
 static ActivityType s_current_activity = ACTIVITY_RUNNING;
 static int s_selected_color_idx = 63; // GColorWhiteARGB8
-
-static GRect s_rect_hour_5, s_rect_min_5, s_rect_min_3;
 
 static AppTimer *s_ignore_single_click_timer = NULL;
 static bool s_ignore_single_click = false;
@@ -737,97 +733,15 @@ static void bring_bt_hazard_layer_to_front(void) {
 #endif
 
 static void time_layer_update_callback(Layer *layer, GContext *ctx) {
-    graphics_context_set_text_color(ctx, s_current_main_fg);
-
-    GRect b = layer_get_bounds(layer);
-#if defined(PBL_ROUND)
-    int active_w = b.size.w;
-#else
-    int active_w = b.size.w - ACTION_BAR_WIDTH;
-#endif
-
-    // 計測開始前 (IDLE / PREPARING / READY) は 2秒周期でワークアウト種別名と 00:00 を交互表示
-    if (s_app_state < 3 && s_show_activity_name_in_header) {
-        const char *act_name = ui_activity_picker_get_name_by_id((uint8_t)s_current_activity);
-        int box_h = 38;
-#if defined(PBL_PLATFORM_CHALK)
-        box_h = 34;
-        int box_y = b.size.h - box_h - 4;
-        int box_x = 26;
-        int box_w = 108;
-#elif defined(PBL_PLATFORM_GABBRO)
-        int box_y = b.size.h - box_h - 6;
-        int box_x = 30;
-        int box_w = 176;
-#else
-        int box_y = (b.size.h - box_h) / 2;
-        int box_x = 2;
-        int box_w = active_w - 4;
-#endif
-        if (box_y < 2) box_y = 2;
-        graphics_context_set_fill_color(ctx, s_current_main_fg);
-        graphics_fill_rect(ctx, GRect(box_x, box_y, box_w, box_h), 5, GCornersAll);
-
-        // ピッカーと同じ GOTHIC_28_BOLD を基本とし、狭い機種で幅を超える長い名前だけ自動縮小
-        GFont act_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
-        int text_y = box_y + 2;
-        int text_h = 34;
-        int max_text_w = box_w - 6;
-        GSize sz = graphics_text_layout_get_content_size(act_name, act_font, GRect(0, 0, 300, 40),
-                                                         GTextOverflowModeWordWrap, GTextAlignmentLeft);
-        if (sz.w > max_text_w) {
-            act_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
-            text_y = box_y + 4;
-            text_h = 28;
-            sz = graphics_text_layout_get_content_size(act_name, act_font, GRect(0, 0, 300, 40),
-                                                       GTextOverflowModeWordWrap, GTextAlignmentLeft);
-            if (sz.w > max_text_w) {
-                act_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-                text_y = box_y + 7;
-                text_h = 22;
-            }
-        }
-
-        graphics_context_set_text_color(ctx, s_current_main_bg);
-        graphics_draw_text(ctx, act_name, act_font,
-                           GRect(box_x + 2, text_y, box_w - 4, text_h),
-                           GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-        return;
-    }
-
-    if (s_is_long_workout) {
-#if defined(PBL_PLATFORM_CHALK) || defined(PBL_PLATFORM_GABBRO)
-        GFont h_font = s_font_long_time;
-        GFont ms_font = s_font_huge_time;
-
-        char h_str[16];
-        snprintf(h_str, sizeof(h_str), "%s:", s_time_hour_buf);
-        char ms_str[16];
-        snprintf(ms_str, sizeof(ms_str), "%s:%s", s_time_min_buf, s_time_sec_buf);
-
-        graphics_draw_text(ctx, h_str, h_font, s_rect_hour_5,
-                           GTextOverflowModeWordWrap, GTextAlignmentRight, NULL);
-
-        int ms_x = s_rect_min_5.origin.x;
-        int ms_w = active_w - ms_x;
-        GRect ms_rect = GRect(ms_x, s_rect_min_5.origin.y, ms_w, s_rect_min_5.size.h);
-        graphics_draw_text(ctx, ms_str, ms_font, ms_rect,
-                           GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
-#else
-        char hms_str[32];
-        snprintf(hms_str, sizeof(hms_str), "%s:%s:%s", s_time_hour_buf, s_time_min_buf, s_time_sec_buf);
-        GRect hms_rect = GRect(0, s_rect_hour_5.origin.y, active_w, s_rect_hour_5.size.h);
-        graphics_draw_text(ctx, hms_str, s_font_long_time, hms_rect,
-                           GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
-#endif
-    } else {
-        char mm_ss_str[16];
-        snprintf(mm_ss_str, sizeof(mm_ss_str), "%s:%s", s_time_min_buf, s_time_sec_buf);
-
-        GRect rect3 = GRect(0, s_rect_min_3.origin.y, active_w, s_rect_min_3.size.h);
-        graphics_draw_text(ctx, mm_ss_str, s_font_huge_time, rect3,
-                           GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
-    }
+    UpperDisplayState state = {
+        .hour = s_time_hour_buf,
+        .min = s_time_min_buf,
+        .sec = s_time_sec_buf,
+        .is_long_workout = s_is_long_workout,
+        .show_activity_name = s_show_activity_name_in_header,
+        .activity = s_current_activity,
+    };
+    ui_upper_layer_update_proc(layer, ctx, s_app_state, s_current_main_bg, s_current_main_fg, &state);
 }
 
 static void mid_bg_layer_update_callback(Layer *layer, GContext *ctx) {
@@ -1088,166 +1002,23 @@ static void main_window_load(Window *window) {
     layer_set_update_proc(s_mid_bg_layer, mid_bg_layer_update_callback);
     layer_add_child(wl, s_mid_bg_layer);
 
-    int active_w = wt - ACTION_BAR_WIDTH;
-
-    int m3w = 0, c3w = 0, s3w = 0;
-    int h5w = 0, c1w = 0, m5w = 0, c2w = 0, s5w = 0;
-    int r_h3 = 0, r_h5 = 0;
-    int y3_base_m = 0;
-    int y5_base_h = 0, y5_base_m = 0;
-    int offset_x3 = 0, offset_x5 = 0;
-    bool use_overlap = false;
-    int vm3 = 0, vc3 = 0, vs3 = 0;
-    int vh5 = 0, vc1 = 0, vm5 = 0, vc2 = 0, vs5 = 0;
-    int upper_h = 0, mid_h = 0, lower_h = 0;
-
-#if defined(PBL_PLATFORM_APLITE)
-    s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_32_BOLD_NUMBERS);
-    s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM);
-    
-    use_overlap = false;
-    m3w = 42; c3w = 10; s3w = 42;
-    h5w = 22; c1w = 6; m5w = 42; c2w = 6; s5w = 42;
-    r_h3 = 40; r_h5 = 40;
-    
-    int h3 = h / 3;
-    y3_base_m = (h3 / 2) - 18;
-    y5_base_h = y3_base_m;
-    y5_base_m = y3_base_m;
-    
-    mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
-
-#elif defined(PBL_PLATFORM_BASALT) || defined(PBL_PLATFORM_DIORITE) || defined(PBL_PLATFORM_FLINT)
-    s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_38_BOLD_NUMBERS);
-    s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM);
-    
-    use_overlap = false;
-    m3w = 52; c3w = 8; s3w = 52;
-    h5w = 22; c1w = 6; m5w = 42; c2w = 6; s5w = 42;
-    r_h3 = 50; r_h5 = 50;
-    
-    int h3 = h / 3;
-    y3_base_m = (h3 / 2) - 20;
-    y5_base_h = y3_base_m + 4;
-    y5_base_m = y3_base_m + 4;
-    
-    mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
-
-#elif defined(PBL_PLATFORM_CHALK)
-    s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-    s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_20_BOLD_NUMBERS);
-    
-    use_overlap = true;
-    m3w = 60; c3w = 14; s3w = 60;
-    vm3 = 52; vc3 = 6; vs3 = 52;
-    
-    h5w = 26; c1w = 12; m5w = 60; c2w = 14; s5w = 60;
-    vh5 = 28; vc1 = 0; vm5 = 52; vc2 = 6; vs5 = 52;
-    
-    r_h3 = 50; r_h5 = 50;
-    mid_h = 48; upper_h = (h - mid_h) / 2; lower_h = h - mid_h - upper_h;
-    
-    y3_base_m = upper_h - 48; 
-    y5_base_m = upper_h - 48; 
-    y5_base_h = upper_h - 26;
-    offset_x3 = 10; // ActionBarと干渉しないよう少し左寄せ（横線x=26..134に揃える）
-    offset_x5 = 3;  // 1時間超で秒とActionBarが衝突するのを回避(右端x<=138, ActionBarとのマージン14px)
-
-#elif defined(PBL_PLATFORM_EMERY)
-    s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_60_NUMBERS_AM_PM);
-    s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-    
-    use_overlap = true;
-    m3w = 80; c3w = 16; s3w = 80;
-    vm3 = 68; vc3 = 8; vs3 = 68;
-    
-    h5w = 48; c1w = 14; m5w = 60; c2w = 14; s5w = 60;
-    vh5 = 42; vc1 = 6; vm5 = 54; vc2 = 6; vs5 = 54;
-    r_h3 = 68; r_h5 = 60;
-    
-    int h3 = h / 3;
-    y3_base_m = (h3 / 2) - 36;
-    y5_base_h = (h3 / 2) - 26;
-    y5_base_m = (h3 / 2) - 26;
-    
-    offset_x3 = 0;
-    offset_x5 = -6;
-    
-    mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
-
+#if defined(PBL_PLATFORM_CHALK)
+    int mid_h = 48;
+    int upper_h = (h - mid_h) / 2;
 #elif defined(PBL_PLATFORM_GABBRO)
-    s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_60_NUMBERS_AM_PM);
-    s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_38_BOLD_NUMBERS);
-    
-    use_overlap = true;
-    m3w = 80; c3w = 16; s3w = 80;
-    vm3 = 72; vc3 = 10; vs3 = 72;
-    
-    h5w = 48; c1w = 16; m5w = 80; c2w = 16; s5w = 80;
-    vh5 = 52; vc1 = 2; vm5 = 72; vc2 = 10; vs5 = 72;
-    
-    r_h3 = 72; r_h5 = 72;
-    mid_h = 70; upper_h = (h - mid_h) / 2; lower_h = h - mid_h - upper_h;
-    
-    y3_base_m = upper_h - 68; 
-    y5_base_m = upper_h - 68; 
-    y5_base_h = upper_h - 46;
-    offset_x3 = 20; // 画面中央(x=130)に配置: (active_w - t3)/2 + 20 = (220 - t3)/2 + 20 = (260 - t3)/2
-    offset_x5 = -8; // 1時間超で秒とActionBarが衝突するのを回避(右端x<=202, ActionBarとのマージン28px)
+    int mid_h = 70;
+    int upper_h = (h - mid_h) / 2;
 #else
-    s_font_huge_time = fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-    s_font_long_time = fonts_get_system_font(FONT_KEY_LECO_32_BOLD_NUMBERS);
-    
-    use_overlap = false;
-    m3w = 60; c3w = 12; s3w = 60;
-    h5w = 30; c1w = 12; m5w = 60; c2w = 12; s5w = 60;
-    r_h3 = 50; r_h5 = 50;
-    
-    int h3 = h / 3;
-    y3_base_m = (h3 / 2) - 25;
-    y5_base_h = y3_base_m + 4;
-    y5_base_m = y3_base_m + 4;
-    
-    mid_h = h3; upper_h = h3; lower_h = h - mid_h - upper_h;
+    int mid_h = h / 3;
+    int upper_h = h / 3;
 #endif
+    int lower_h = h - mid_h - upper_h;
 
     s_graph_layer = layer_create(GRect(0, upper_h + mid_h, wt, lower_h));
     layer_set_update_proc(s_graph_layer, graph_layer_update_callback);
     layer_add_child(wl, s_graph_layer);
 
     ui_marquee_init(window, s_action_bar, s_graph_layer);
-
-    if (use_overlap) {
-        int t3 = vm3 + vc3 + vs3;
-        (void)t3;
-#if !defined(PBL_PLATFORM_CHALK)
-        int sx3 = (active_w - t3) / 2 + offset_x3;
-        int cx_m3 = sx3 + vm3 / 2;
-#endif
-        
-        int t5 = vh5 + vc1 + vm5 + vc2 + vs5;
-        int sx5 = (active_w - t5) / 2 + offset_x5;
-        int cx_h5 = sx5 + vh5 / 2;
-        int cx_m5 = sx5 + vh5 + vc1 + vm5 / 2;
-
-        s_rect_hour_5 = GRect(cx_h5 - h5w/2, y5_base_h, h5w, r_h5);
-        s_rect_min_5 = GRect(cx_m5 - m5w/2, y5_base_m, m5w, r_h5);
-        
-#if defined(PBL_PLATFORM_CHALK)
-        s_rect_min_3 = s_rect_min_5;
-#else
-        s_rect_min_3 = GRect(cx_m3 - m3w/2, y3_base_m, m3w, r_h3);
-#endif
-    } else {
-        int t3 = m3w + c3w + s3w;
-        int sx3 = (active_w - t3) / 2 + offset_x3;
-        s_rect_min_3 = GRect(sx3, y3_base_m, m3w, r_h3);
-        
-        int t5 = h5w + c1w + m5w + c2w + s5w;
-        int sx5 = (active_w - t5) / 2 + offset_x5;
-        s_rect_hour_5 = GRect(sx5, y5_base_h, h5w, r_h5);
-        s_rect_min_5 = GRect(sx5 + h5w + c1w, y5_base_m, m5w, r_h5);
-    }
 
     s_time_layer = layer_create(GRect(0, 0, wt, upper_h));
     layer_set_update_proc(s_time_layer, time_layer_update_callback);
