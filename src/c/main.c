@@ -886,7 +886,9 @@ static void update_ui_state(void) {
             layer_insert_below_sibling(s_mid_bg_layer, action_bar_layer_get_layer(s_action_bar));
         }
         
-        if (s_graph_layer) layer_insert_above_sibling(s_graph_layer, action_bar_layer_get_layer(s_action_bar));
+        if (s_graph_layer) {
+            layer_insert_above_sibling(s_graph_layer, is_active ? s_mid_bg_layer : action_bar_layer_get_layer(s_action_bar));
+        }
         if (s_time_layer) layer_insert_above_sibling(s_time_layer, s_mid_bg_layer);
     }
 
