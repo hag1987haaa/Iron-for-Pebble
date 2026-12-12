@@ -554,6 +554,18 @@ static void handle_long_click_release(uint8_t event_id) {
     trigger_ignore_single_click();
     if (app_get_current_time_ms() - s_long_click_start_time >= 1200) return;
 
+    bool is_offline = !connection_service_peek_pebble_app_connection();
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (comm_service_is_offline() || comm_service_is_local_offline_session()) {
+        is_offline = true;
+    }
+#endif
+    if (is_offline) {
+        vibes_double_pulse();
+        ui_marquee_trigger_custom("OFFLINE", s_current_main_fg, s_current_main_bg, s_app_state);
+        return;
+    }
+
     comm_service_send_button_event(event_id);
     vibes_short_pulse();
 }
