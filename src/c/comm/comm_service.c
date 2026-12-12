@@ -341,6 +341,7 @@ static uint32_t s_courses_in_flight_mask = 0;
 #if defined(PBL_MICROPHONE)
 static DictationSession *s_dictation_session = NULL;
 static char s_pending_voice_note[160] = "";
+static bool s_voice_note_in_flight = false;
 static AppTimer *s_voice_note_retry_timer = NULL;
 static uint8_t s_voice_note_retry_count = 0;
 
@@ -362,7 +363,7 @@ static void show_voice_memo_banner(const char *msg) {
 static void voice_note_retry_timer_callback(void *context);
 
 static void send_pending_voice_note_internal(void) {
-    if (s_pending_voice_note[0] == '\0') return;
+    if (s_pending_voice_note[0] == '\0' || s_voice_note_in_flight) return;
 
     DictionaryIterator *iter;
     AppMessageResult res = app_message_outbox_begin(&iter);
@@ -370,8 +371,7 @@ static void send_pending_voice_note_internal(void) {
         dict_write_cstring(iter, MESSAGE_KEY_KEY_VOICE_NOTE, s_pending_voice_note);
         res = app_message_outbox_send();
         if (res == APP_MSG_OK) {
-            s_pending_voice_note[0] = '\0';
-            s_voice_note_retry_count = 0;
+            s_voice_note_in_flight = true;
             if (s_voice_note_retry_timer) {
                 app_timer_cancel(s_voice_note_retry_timer);
                 s_voice_note_retry_timer = NULL;
@@ -389,8 +389,11 @@ static void send_pending_voice_note_internal(void) {
         s_voice_note_retry_timer = app_timer_register(250, voice_note_retry_timer_callback, NULL);
     } else {
         s_pending_voice_note[0] = '\0';
+        s_voice_note_in_flight = false;
         s_voice_note_retry_count = 0;
         s_voice_note_retry_timer = NULL;
+        vibes_double_pulse();
+        show_voice_memo_banner("NOTE SEND FAILED");
     }
 }
 
@@ -400,17 +403,21 @@ static void voice_note_retry_timer_callback(void *context) {
 }
 
 static void dictation_status_callback(DictationSession *session, DictationSessionStatus status, char *transcription, void *context) {
+    // transcription は s_dictation_session 内部バッファを指すため、必ず destroy より先にコピーする
+    bool has_text = (status == DictationSessionStatusSuccess && transcription && transcription[0] != '\0');
+    if (has_text) {
+        snprintf(s_pending_voice_note, sizeof(s_pending_voice_note), "%s", transcription);
+    }
+
     if (s_dictation_session) {
         dictation_session_destroy(s_dictation_session);
         s_dictation_session = NULL;
     }
 
-    if (status == DictationSessionStatusSuccess && transcription && transcription[0] != '\0') {
-        snprintf(s_pending_voice_note, sizeof(s_pending_voice_note), "%s", transcription);
+    if (has_text) {
+        s_voice_note_in_flight = false;
         s_voice_note_retry_count = 0;
         send_pending_voice_note_internal();
-        vibes_short_pulse();
-        show_voice_memo_banner("NOTE SAVED");
     } else if (status != DictationSessionStatusFailureSystemAborted) {
         vibes_double_pulse();
         show_voice_memo_banner("VOICE FAILED");
@@ -1564,6 +1571,15 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
         s_courses_in_flight_mask = 0;
     }
 #endif
+#if defined(PBL_MICROPHONE)
+    if (s_voice_note_in_flight && iterator && dict_find(iterator, MESSAGE_KEY_KEY_VOICE_NOTE)) {
+        s_voice_note_in_flight = false;
+        s_pending_voice_note[0] = '\0';
+        s_voice_note_retry_count = 0;
+        vibes_short_pulse();
+        show_voice_memo_banner("NOTE SAVED");
+    }
+#endif
 #if IRON_OFFLINE_BUFFER_ENABLED
     bool was_offline = comm_service_is_offline();
     s_bt_connected = true;
@@ -1629,6 +1645,26 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
 #if !defined(PBL_PLATFORM_APLITE)
     if (s_courses_in_flight_mask != 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_COURSES_DATA)) {
         s_courses_in_flight_mask = 0;
+    }
+#endif
+#if defined(PBL_MICROPHONE)
+    if (s_voice_note_in_flight && iterator && dict_find(iterator, MESSAGE_KEY_KEY_VOICE_NOTE)) {
+        s_voice_note_in_flight = false;
+        if (s_pending_voice_note[0] != '\0') {
+            if (s_voice_note_retry_count < 8) {
+                s_voice_note_retry_count++;
+                if (s_voice_note_retry_timer) {
+                    app_timer_cancel(s_voice_note_retry_timer);
+                    s_voice_note_retry_timer = NULL;
+                }
+                s_voice_note_retry_timer = app_timer_register(400, voice_note_retry_timer_callback, NULL);
+            } else {
+                s_pending_voice_note[0] = '\0';
+                s_voice_note_retry_count = 0;
+                vibes_double_pulse();
+                show_voice_memo_banner("NOTE SEND FAILED");
+            }
+        }
     }
 #endif
 #if IRON_OFFLINE_BUFFER_ENABLED
@@ -1769,6 +1805,7 @@ void comm_service_deinit(void) {
         s_dictation_session = NULL;
     }
     s_pending_voice_note[0] = '\0';
+    s_voice_note_in_flight = false;
 #endif
     s_pending_button_event = EVENT_NONE;
 }
