@@ -24,7 +24,7 @@ void comm_service_record_health_sample(const HealthMonitorSample *sample);
 void comm_service_request_sync(void);
 /** Report the watch battery to the phone (percent, bit 8 = charging). */
 void comm_service_send_battery(void);
-void comm_service_send_course_toggle(bool is_enabled, const char *course_name);
+void comm_service_send_course_toggle(int course_idx, bool is_enabled, const char *course_name);
 
 
 bool comm_service_is_map_transfer_in_progress(void);

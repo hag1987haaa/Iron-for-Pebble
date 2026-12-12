@@ -333,6 +333,12 @@ static AppEventID s_pending_button_event = EVENT_NONE;
 static int s_pending_button_retry_count = 0;
 static AppTimer *s_button_retry_timer = NULL;
 
+static bool s_activity_dirty = false;
+static ActivityType s_dirty_activity = ACTIVITY_RUNNING;
+#if !defined(PBL_PLATFORM_APLITE)
+static uint32_t s_courses_in_flight_mask = 0;
+#endif
+
 static void button_retry_timer_callback(void *context);
 
 static void send_pending_button_event_internal(void) {
@@ -342,6 +348,21 @@ static void send_pending_button_event_internal(void) {
     AppMessageResult res = app_message_outbox_begin(&iter);
     if (res == APP_MSG_OK) {
         dict_write_int32(iter, MESSAGE_KEY_KEY_EVENT, (int32_t)s_pending_button_event);
+        if (s_pending_button_event == EVENT_BUTTON_UP_CLICK) {
+            if (s_activity_dirty) {
+                dict_write_int32(iter, MESSAGE_KEY_ACTIVITY_TYPE, (int32_t)s_dirty_activity);
+            }
+#if !defined(PBL_PLATFORM_APLITE)
+            if (ui_course_picker_has_dirty()) {
+                char courses_buf[180];
+                uint32_t mask = 0;
+                if (ui_course_picker_format_dirty(courses_buf, sizeof(courses_buf), &mask) > 0) {
+                    dict_write_cstring(iter, MESSAGE_KEY_KEY_COURSES_DATA, courses_buf);
+                    s_courses_in_flight_mask = mask;
+                }
+            }
+#endif
+        }
         res = app_message_outbox_send();
         if (res == APP_MSG_OK) {
             s_pending_button_event = EVENT_NONE;
@@ -352,6 +373,9 @@ static void send_pending_button_event_internal(void) {
             }
             return;
         }
+#if !defined(PBL_PLATFORM_APLITE)
+        s_courses_in_flight_mask = 0;
+#endif
     }
 
     if (s_pending_button_retry_count < 40) {
@@ -388,6 +412,8 @@ void comm_service_send_map_state(int state) {
 }
 
 void comm_service_send_activity_type(ActivityType type) {
+    s_activity_dirty = true;
+    s_dirty_activity = type;
     DictionaryIterator *iter;
     if (app_message_outbox_begin(&iter) == APP_MSG_OK) {
         dict_write_int32(iter, MESSAGE_KEY_ACTIVITY_TYPE, (int32_t)type);
@@ -1057,13 +1083,22 @@ void comm_service_request_sync(void) {
     }
 }
 
-void comm_service_send_course_toggle(bool is_enabled, const char *course_name) {
+void comm_service_send_course_toggle(int course_idx, bool is_enabled, const char *course_name) {
     DictionaryIterator *iter;
     if (app_message_outbox_begin(&iter) == APP_MSG_OK) {
         char buf[32];
         snprintf(buf, sizeof(buf), "%d,%s", is_enabled ? 1 : 0, course_name ? course_name : "");
         dict_write_cstring(iter, MESSAGE_KEY_KEY_COURSES_DATA, buf);
+#if !defined(PBL_PLATFORM_APLITE)
+        uint32_t bit = (course_idx >= 0 && course_idx < 32) ? (1UL << course_idx) : 0;
+        s_courses_in_flight_mask = bit;
+        if (app_message_outbox_send() != APP_MSG_OK) {
+            s_courses_in_flight_mask = 0;
+        }
+#else
+        (void)course_idx;
         app_message_outbox_send();
+#endif
     }
 }
 
@@ -1284,6 +1319,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         else if (t->key == MESSAGE_KEY_ACTIVITY_TYPE && s_current_activity_ptr) {
             int received_type = app_get_int_from_tuple(t);
             if (ui_activity_picker_is_valid_id((uint8_t)received_type)) {
+                s_activity_dirty = false;
                 if (*s_current_activity_ptr != (ActivityType)received_type) {
                     *s_current_activity_ptr = (ActivityType)received_type;
                     persist_write_int(PK_ACTIVITY_TYPE, *s_current_activity_ptr);
@@ -1310,6 +1346,9 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         else if (t->key == MESSAGE_KEY_KEY_COURSES_DATA) {
             const char *raw_courses = (t->type == TUPLE_CSTRING) ? t->value->cstring : NULL;
             if (raw_courses) {
+#if !defined(PBL_PLATFORM_APLITE)
+                s_courses_in_flight_mask = 0;
+#endif
                 ui_course_picker_parse_and_set(raw_courses);
                 should_update_ui = true;
             }
@@ -1407,6 +1446,18 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
 }
 
 static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
+    if (s_activity_dirty && iterator) {
+        Tuple *t_act = dict_find(iterator, MESSAGE_KEY_ACTIVITY_TYPE);
+        if (t_act && (ActivityType)app_get_int_from_tuple(t_act) == s_dirty_activity) {
+            s_activity_dirty = false;
+        }
+    }
+#if !defined(PBL_PLATFORM_APLITE)
+    if (s_courses_in_flight_mask != 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_COURSES_DATA)) {
+        ui_course_picker_ack_dirty_mask(s_courses_in_flight_mask);
+        s_courses_in_flight_mask = 0;
+    }
+#endif
 #if IRON_OFFLINE_BUFFER_ENABLED
     bool was_offline = comm_service_is_offline();
     s_bt_connected = true;
@@ -1464,6 +1515,11 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
 
 static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResult reason, void *context) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "Outbox send failed: %d", (int)reason);
+#if !defined(PBL_PLATFORM_APLITE)
+    if (s_courses_in_flight_mask != 0 && iterator && dict_find(iterator, MESSAGE_KEY_KEY_COURSES_DATA)) {
+        s_courses_in_flight_mask = 0;
+    }
+#endif
 #if IRON_OFFLINE_BUFFER_ENABLED
     if (reason == APP_MSG_NOT_CONNECTED || reason == APP_MSG_SEND_TIMEOUT || reason == APP_MSG_SEND_REJECTED) {
         if (s_flush_fail_streak < 10) s_flush_fail_streak++;

@@ -11,6 +11,7 @@ static GColor s_current_bg, s_current_fg;
 
 static CourseItem s_courses[MAX_COURSES];
 static int8_t s_course_count = 0;
+static uint32_t s_dirty_courses_mask = 0;
 
 #if !defined(PBL_PLATFORM_APLITE)
 static Layer *s_marquee_container_layer = NULL;
@@ -144,6 +145,7 @@ void ui_course_picker_parse_and_set(const char *data_str) {
 
     if (*data_str == '\0') {
         s_course_count = 0;
+        s_dirty_courses_mask = 0;
         s_selected_course_idx = 0;
         ui_course_picker_save();
         if (s_is_course_picking) {
@@ -174,6 +176,7 @@ void ui_course_picker_parse_and_set(const char *data_str) {
     }
 
     s_course_count = count;
+    s_dirty_courses_mask = 0;
     if (s_selected_course_idx >= s_course_count) {
         s_selected_course_idx = (s_course_count > 0) ? s_course_count - 1 : 0;
     }
@@ -348,9 +351,55 @@ void ui_course_picker_handle_down(void) {
 void ui_course_picker_handle_select(void) {
     if (s_course_count <= 0) return;
     s_courses[s_selected_course_idx].is_enabled = !s_courses[s_selected_course_idx].is_enabled;
+    if (s_selected_course_idx >= 0 && s_selected_course_idx < 32) {
+        s_dirty_courses_mask |= (1UL << s_selected_course_idx);
+    }
     ui_course_picker_save();
     if (s_course_picker_layer) layer_mark_dirty(s_course_picker_layer);
-    comm_service_send_course_toggle(s_courses[s_selected_course_idx].is_enabled, s_courses[s_selected_course_idx].name);
+    comm_service_send_course_toggle(s_selected_course_idx, s_courses[s_selected_course_idx].is_enabled, s_courses[s_selected_course_idx].name);
+}
+
+bool ui_course_picker_has_dirty(void) {
+    return s_dirty_courses_mask != 0 && s_course_count > 0;
+}
+
+int ui_course_picker_format_dirty(char *out_buf, size_t out_size, uint32_t *out_mask) {
+    if (!out_buf || out_size == 0) {
+        if (out_mask) *out_mask = 0;
+        return 0;
+    }
+    out_buf[0] = '\0';
+    uint32_t mask = 0;
+    size_t pos = 0;
+    int written = 0;
+
+    for (int i = 0; i < s_course_count && i < 32; i++) {
+        uint32_t bit = (1UL << i);
+        if ((s_dirty_courses_mask & bit) == 0) continue;
+
+        char entry[COURSE_NAME_LEN + 4];
+        int entry_len = snprintf(entry, sizeof(entry), "%d,%s", s_courses[i].is_enabled ? 1 : 0, s_courses[i].name);
+        if (entry_len <= 0) continue;
+
+        size_t needed = (written > 0 ? 1 : 0) + (size_t)entry_len;
+        if (pos + needed >= out_size) break;
+
+        if (written > 0) {
+            out_buf[pos++] = '|';
+        }
+        memcpy(out_buf + pos, entry, (size_t)entry_len);
+        pos += (size_t)entry_len;
+        out_buf[pos] = '\0';
+        mask |= bit;
+        written++;
+    }
+
+    if (out_mask) *out_mask = mask;
+    return written;
+}
+
+void ui_course_picker_ack_dirty_mask(uint32_t mask) {
+    s_dirty_courses_mask &= ~mask;
 }
 
 void ui_course_picker_update_colors(GColor main_bg, GColor main_fg) {
