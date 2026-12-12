@@ -186,8 +186,19 @@ static void destroy_action_icons(void) {
 /* ==========================================================
    イベントハンドラ群 (Touch, Click)
    ========================================================== */
+static bool is_watch_offline(void) {
+    bool is_offline = !connection_service_peek_pebble_app_connection();
+#if IRON_OFFLINE_BUFFER_ENABLED
+    if (comm_service_is_offline() || comm_service_is_local_offline_session()) {
+        is_offline = true;
+    }
+#endif
+    return is_offline;
+}
+
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_CHALK) || defined(PBL_PLATFORM_GABBRO)
 static void touch_event_handler(const TouchEvent *event, void *context) {
+    if (is_watch_offline()) return;
     uint64_t current_time = app_get_current_time_ms();
     static int s_touch_start_x = 0;
     static int s_touch_start_y = 0;
@@ -554,13 +565,7 @@ static void handle_long_click_release(uint8_t event_id) {
     trigger_ignore_single_click();
     if (app_get_current_time_ms() - s_long_click_start_time >= 1200) return;
 
-    bool is_offline = !connection_service_peek_pebble_app_connection();
-#if IRON_OFFLINE_BUFFER_ENABLED
-    if (comm_service_is_offline() || comm_service_is_local_offline_session()) {
-        is_offline = true;
-    }
-#endif
-    if (is_offline) {
+    if (is_watch_offline()) {
         vibes_double_pulse();
         ui_marquee_trigger_custom("OFFLINE", s_current_main_fg, s_current_main_bg, s_app_state);
         return;
