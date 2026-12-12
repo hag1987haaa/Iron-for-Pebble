@@ -53,7 +53,8 @@
             "KEY_ACTIVITIES_DATA": 10028,
             "KEY_TELEMETRY_BATCH": 10029,
             "KEY_OFFLINE_SESSION": 10030,
-            "KEY_WATCH_BATTERY": 10031
+            "KEY_WATCH_BATTERY": 10031,
+            "KEY_VOICE_NOTE": 10032
         },
         "projectType": "native",
         "resources": {

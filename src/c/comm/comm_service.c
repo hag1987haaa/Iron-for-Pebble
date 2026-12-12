@@ -338,6 +338,108 @@ static ActivityType s_dirty_activity = ACTIVITY_RUNNING;
 #if !defined(PBL_PLATFORM_APLITE)
 static uint32_t s_courses_in_flight_mask = 0;
 #endif
+#if defined(PBL_MICROPHONE)
+static DictationSession *s_dictation_session = NULL;
+static char s_pending_voice_note[160] = "";
+static AppTimer *s_voice_note_retry_timer = NULL;
+static uint8_t s_voice_note_retry_count = 0;
+
+static void show_voice_memo_banner(const char *msg) {
+    if (!msg || msg[0] == '\0') return;
+#if defined(PBL_COLOR)
+    GColor pc = (GColor){.argb = ui_color_picker_get_personal_color_argb()};
+    bool use_black = gcolor_equal(gcolor_legible_over(pc), GColorBlack);
+    GColor fg = use_black ? GColorBlack : GColorWhite;
+    GColor bg = pc;
+#else
+    GColor fg = GColorWhite;
+    GColor bg = GColorBlack;
+#endif
+    uint8_t app_state = s_app_state_ptr ? *s_app_state_ptr : 0;
+    ui_marquee_trigger_custom(msg, fg, bg, app_state);
+}
+
+static void voice_note_retry_timer_callback(void *context);
+
+static void send_pending_voice_note_internal(void) {
+    if (s_pending_voice_note[0] == '\0') return;
+
+    DictionaryIterator *iter;
+    AppMessageResult res = app_message_outbox_begin(&iter);
+    if (res == APP_MSG_OK) {
+        dict_write_cstring(iter, MESSAGE_KEY_KEY_VOICE_NOTE, s_pending_voice_note);
+        res = app_message_outbox_send();
+        if (res == APP_MSG_OK) {
+            s_pending_voice_note[0] = '\0';
+            s_voice_note_retry_count = 0;
+            if (s_voice_note_retry_timer) {
+                app_timer_cancel(s_voice_note_retry_timer);
+                s_voice_note_retry_timer = NULL;
+            }
+            return;
+        }
+    }
+
+    if (s_voice_note_retry_count < 25) {
+        s_voice_note_retry_count++;
+        if (s_voice_note_retry_timer) {
+            app_timer_cancel(s_voice_note_retry_timer);
+            s_voice_note_retry_timer = NULL;
+        }
+        s_voice_note_retry_timer = app_timer_register(250, voice_note_retry_timer_callback, NULL);
+    } else {
+        s_pending_voice_note[0] = '\0';
+        s_voice_note_retry_count = 0;
+        s_voice_note_retry_timer = NULL;
+    }
+}
+
+static void voice_note_retry_timer_callback(void *context) {
+    s_voice_note_retry_timer = NULL;
+    send_pending_voice_note_internal();
+}
+
+static void dictation_status_callback(DictationSession *session, DictationSessionStatus status, char *transcription, void *context) {
+    if (s_dictation_session) {
+        dictation_session_destroy(s_dictation_session);
+        s_dictation_session = NULL;
+    }
+
+    if (status == DictationSessionStatusSuccess && transcription && transcription[0] != '\0') {
+        snprintf(s_pending_voice_note, sizeof(s_pending_voice_note), "%s", transcription);
+        s_voice_note_retry_count = 0;
+        send_pending_voice_note_internal();
+        vibes_short_pulse();
+        show_voice_memo_banner("NOTE SAVED");
+    } else if (status != DictationSessionStatusFailureSystemAborted) {
+        vibes_double_pulse();
+        show_voice_memo_banner("VOICE FAILED");
+    }
+}
+
+static void start_voice_memo_dictation(void) {
+    if (s_dictation_session) {
+        dictation_session_stop(s_dictation_session);
+        dictation_session_destroy(s_dictation_session);
+        s_dictation_session = NULL;
+    }
+    s_dictation_session = dictation_session_create(sizeof(s_pending_voice_note), dictation_status_callback, NULL);
+    if (!s_dictation_session) {
+        vibes_double_pulse();
+        show_voice_memo_banner("VOICE FAILED");
+        return;
+    }
+    dictation_session_enable_confirmation(s_dictation_session, false);
+    dictation_session_enable_error_dialogs(s_dictation_session, false);
+    DictationSessionStatus st = dictation_session_start(s_dictation_session);
+    if (st != DictationSessionStatusSuccess) {
+        dictation_session_destroy(s_dictation_session);
+        s_dictation_session = NULL;
+        vibes_double_pulse();
+        show_voice_memo_banner("VOICE FAILED");
+    }
+}
+#endif
 
 static void button_retry_timer_callback(void *context);
 
@@ -1418,6 +1520,10 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
             ui_mic_visualizer_start(NULL);
         } else if (received_cmd == 31) {
             ui_mic_visualizer_stop();
+        } else if (received_cmd == 32) {
+#if defined(PBL_MICROPHONE)
+            start_voice_memo_dictation();
+#endif
         } else if (display_msg) {
             if (s_current_vibe_cmd != 21 && s_current_vibe_cmd != 22) {
                 cancel_vibe_chain();
@@ -1511,6 +1617,11 @@ static void outbox_sent_callback(DictionaryIterator *iterator, void *context) {
     if (s_pending_button_event != EVENT_NONE) {
         send_pending_button_event_internal();
     }
+#if defined(PBL_MICROPHONE)
+    else if (s_pending_voice_note[0] != '\0') {
+        send_pending_voice_note_internal();
+    }
+#endif
 }
 
 static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResult reason, void *context) {
@@ -1647,5 +1758,17 @@ void comm_service_deinit(void) {
         app_timer_cancel(s_battery_retry_timer);
         s_battery_retry_timer = NULL;
     }
+#if defined(PBL_MICROPHONE)
+    if (s_voice_note_retry_timer) {
+        app_timer_cancel(s_voice_note_retry_timer);
+        s_voice_note_retry_timer = NULL;
+    }
+    if (s_dictation_session) {
+        dictation_session_stop(s_dictation_session);
+        dictation_session_destroy(s_dictation_session);
+        s_dictation_session = NULL;
+    }
+    s_pending_voice_note[0] = '\0';
+#endif
     s_pending_button_event = EVENT_NONE;
 }

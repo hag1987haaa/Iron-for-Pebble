@@ -549,26 +549,25 @@ static void generic_long_click_down_handler(ClickRecognizerRef recognizer, void 
     vibes_short_pulse();
 }
 
-static void handle_long_click_release(uint8_t event_id, const char *msg) {
+static void handle_long_click_release(uint8_t event_id) {
     if (ui_map_is_active() || should_ignore_long_click()) return;
     trigger_ignore_single_click();
     if (app_get_current_time_ms() - s_long_click_start_time >= 1200) return;
 
     comm_service_send_button_event(event_id);
-    ui_marquee_trigger_custom(msg, s_current_main_fg, s_current_main_bg, s_app_state);
     vibes_short_pulse();
 }
 
 static void up_long_click_release_handler(ClickRecognizerRef recognizer, void *context) {
-    handle_long_click_release(EVENT_BUTTON_UP_LONG, "UP LONG SEND");
+    handle_long_click_release(EVENT_BUTTON_UP_LONG);
 }
 
 static void select_long_click_release_handler(ClickRecognizerRef recognizer, void *context) {
-    handle_long_click_release(EVENT_BUTTON_SELECT_LONG, "SELECT LONG SEND");
+    handle_long_click_release(EVENT_BUTTON_SELECT_LONG);
 }
 
 static void down_long_click_release_handler(ClickRecognizerRef recognizer, void *context) {
-    handle_long_click_release(EVENT_BUTTON_DOWN_LONG, "DOWN LONG SEND");
+    handle_long_click_release(EVENT_BUTTON_DOWN_LONG);
 }
 
 static void back_click_handler(ClickRecognizerRef recognizer, void *context) {
