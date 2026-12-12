@@ -171,23 +171,49 @@ void ui_metric_render_page(GContext *ctx, GRect bounds, const MetricPageData *pa
     };
 #endif
 
-    int max_text_w = active_w - 4;
+    int base_max_w = active_w - 4;
 #if defined(PBL_PLATFORM_CHALK)
-    if (!is_inverted) max_text_w = active_w - 28;
+    if (!is_inverted) base_max_w = active_w - 28;
 #elif defined(PBL_PLATFORM_GABBRO)
-    if (!is_inverted) max_text_w = active_w - 36;
+    if (!is_inverted) base_max_w = active_w - 36;
 #endif
 
+    // 中段反転ブロック (is_inverted) は画面全幅(wt)が塗りつぶされておりアクションバーアイコンも無いため、
+    // 08:35 のような幅広文字列は単位と干渉しない範囲まで右へ拡張して最大フォントを維持する。
+    int expanded_w = active_w;
+#if !defined(PBL_ROUND)
+    if (is_inverted && wt > active_w) {
+        if (page->unit[0] == '\0') {
+            expanded_w = wt;
+        } else {
+            GSize unit_sz = graphics_text_layout_get_content_size(
+                page->unit, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+                GRect(0, 0, wt, 20), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+            int cand_w = wt - unit_sz.w - 6;
+            if (cand_w > expanded_w) expanded_w = cand_w;
+        }
+    }
+#endif
+    int expanded_max_w = expanded_w - 4;
+
     int chosen = (int)ARRAY_LENGTH(candidates) - 1;
+    int draw_w = active_w;
     GFont num_font = fonts_get_system_font(candidates[chosen].key);
     for (int i = 0; i < (int)ARRAY_LENGTH(candidates); i++) {
         GFont f = fonts_get_system_font(candidates[i].key);
         GSize sz = graphics_text_layout_get_content_size(
             page->value, f, GRect(0, 0, 400, 100),
             GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
-        if (sz.w <= max_text_w) {
+        if (sz.w <= base_max_w) {
             chosen = i;
             num_font = f;
+            draw_w = active_w;
+            break;
+        }
+        if (expanded_max_w > base_max_w && sz.w <= expanded_max_w) {
+            chosen = i;
+            num_font = f;
+            draw_w = expanded_w;
             break;
         }
     }
@@ -197,7 +223,7 @@ void ui_metric_render_page(GContext *ctx, GRect bounds, const MetricPageData *pa
 
     graphics_context_set_text_color(ctx, val_color);
     graphics_draw_text(ctx, page->value, num_font,
-        GRect(0, val_y, active_w, val_h),
+        GRect(0, val_y, draw_w, val_h),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
