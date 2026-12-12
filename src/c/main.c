@@ -36,6 +36,14 @@ static bool s_show_activity_name_in_header = true;
 static uint8_t s_header_toggle_sec = 0; 
 static bool s_is_long_workout = false;
 
+#define IDLE_AUTO_EXIT_SEC 600 // 10分間無操作（IDLE / RESULT）でバッテリー保護のため自動終了
+static uint16_t s_idle_timeout_sec = 0;
+static uint8_t s_last_tick_app_state = 0;
+
+static void reset_idle_timeout(void) {
+    s_idle_timeout_sec = 0;
+}
+
 static ActivityType s_current_activity = ACTIVITY_RUNNING;
 static int s_selected_color_idx = 63; // GColorWhiteARGB8
 
@@ -238,6 +246,7 @@ static void return_to_intermediate_menu(int idx) {
 }
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
+    reset_idle_timeout();
     if (ui_map_is_active()) {
         comm_service_send_button_event(EVENT_BUTTON_UP_CLICK);
         vibes_short_pulse();
@@ -338,6 +347,7 @@ static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
+    reset_idle_timeout();
     if (ui_map_is_active()) {
         // マップ表示中のSELECT短押し: マップ中心位置化・全体フィット等（Android側で処理）
         comm_service_send_button_event(EVENT_BUTTON_SELECT_CLICK);
@@ -463,6 +473,7 @@ static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
+    reset_idle_timeout();
     if (ui_map_is_active()) {
         comm_service_send_button_event(EVENT_BUTTON_DOWN_CLICK);
         vibes_short_pulse();
@@ -531,6 +542,7 @@ static bool should_ignore_long_click(void) {
 }
 
 static void generic_long_click_down_handler(ClickRecognizerRef recognizer, void *context) {
+    reset_idle_timeout();
     if (should_ignore_long_click()) return;
     trigger_ignore_single_click();
     s_long_click_start_time = app_get_current_time_ms();
@@ -560,6 +572,7 @@ static void down_long_click_release_handler(ClickRecognizerRef recognizer, void 
 }
 
 static void back_click_handler(ClickRecognizerRef recognizer, void *context) {
+    reset_idle_timeout();
     if (ui_mic_visualizer_is_active()) {
         ui_mic_visualizer_stop();
         return;
@@ -984,6 +997,30 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
         if (s_graph_layer) layer_mark_dirty(s_graph_layer);
     }
 #endif
+    if (tick_time != NULL) {
+        if (s_app_state != s_last_tick_app_state) {
+            s_last_tick_app_state = s_app_state;
+            s_idle_timeout_sec = 0;
+        }
+        bool can_auto_exit = (s_app_state == 0 || s_app_state == 6);
+#if IRON_OFFLINE_BUFFER_ENABLED
+        if (can_auto_exit && comm_service_is_bt_connected() &&
+            (comm_service_has_pending_telemetry() || comm_service_has_completed_offline_session())) {
+            // BT接続中でオフライン記録の同期進行中は自動終了しない
+            can_auto_exit = false;
+        }
+#endif
+        if (can_auto_exit) {
+            s_idle_timeout_sec++;
+            if (s_idle_timeout_sec >= IDLE_AUTO_EXIT_SEC) {
+                APP_LOG(APP_LOG_LEVEL_INFO, "Idle auto-exit after %us (state=%u)", (unsigned)s_idle_timeout_sec, (unsigned)s_app_state);
+                window_stack_pop_all(true);
+                return;
+            }
+        } else {
+            s_idle_timeout_sec = 0;
+        }
+    }
 }
 
 /* ==========================================================
