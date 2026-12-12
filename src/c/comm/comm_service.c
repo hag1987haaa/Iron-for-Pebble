@@ -1530,6 +1530,10 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
         } else if (received_cmd == 32) {
 #if defined(PBL_MICROPHONE)
             start_voice_memo_dictation();
+#else
+            cancel_vibe_chain();
+            vibes_double_pulse();
+            if (!display_msg) display_msg = "NO MICROPHONE";
 #endif
         } else if (display_msg) {
             if (s_current_vibe_cmd != 21 && s_current_vibe_cmd != 22) {
