@@ -856,8 +856,11 @@ static void update_ui_state(void) {
     if (s_graph_layer) layer_set_hidden(s_graph_layer, hide_pickers || s_is_discard_confirm);
     // ActionBar is always kept visible with transparent background in map mode
 
-    // 上段時間レイヤーの表示制御（マップ表示中は完全に隠す）
+    // 上段時間レイヤーの表示制御（マップ表示中、およびAplite以外の全画面アクティビティ選択中は完全に隠す）
     bool hide_time = ui_map_is_active();
+#if !defined(PBL_PLATFORM_APLITE)
+    hide_time = hide_time || ui_activity_picker_is_active();
+#endif
     if (s_time_layer) {
         layer_set_hidden(s_time_layer, hide_time);
         layer_mark_dirty(s_time_layer);
