@@ -112,6 +112,110 @@ static bool s_is_auto_paused = false;
 bool comm_service_is_auto_paused(void) {
     return s_is_auto_paused;
 }
+
+#define COCKPIT_SLOTS_PERSIST_MAGIC 0x49524350u // "IRCP"
+
+typedef struct __attribute__((__packed__)) {
+    uint32_t magic;
+    uint8_t types[COCKPIT_SLOT_COUNT];
+} PersistedCockpitSlots;
+
+static CockpitSlot s_cockpit_slots[COCKPIT_SLOT_COUNT] = {
+    { COCKPIT_SLOT_DISTANCE, "" },
+    { COCKPIT_SLOT_STEPS, "" },
+    { COCKPIT_SLOT_HR, "" },
+    { COCKPIT_SLOT_CLOCK, "" },
+};
+static uint8_t s_persisted_cockpit_types[COCKPIT_SLOT_COUNT] = {
+    COCKPIT_SLOT_DISTANCE,
+    COCKPIT_SLOT_STEPS,
+    COCKPIT_SLOT_HR,
+    COCKPIT_SLOT_CLOCK,
+};
+static bool s_cockpit_types_persisted = false;
+
+static void load_cockpit_slots_from_persist(void) {
+    if (!persist_exists(PK_COCKPIT_SLOTS)) return;
+    PersistedCockpitSlots loaded;
+    if (persist_read_data(PK_COCKPIT_SLOTS, &loaded, sizeof(loaded)) == (int)sizeof(loaded) &&
+        loaded.magic == COCKPIT_SLOTS_PERSIST_MAGIC) {
+        for (int i = 0; i < COCKPIT_SLOT_COUNT; i++) {
+            uint8_t type = loaded.types[i];
+            if (type > COCKPIT_SLOT_TYPE_MAX) type = COCKPIT_SLOT_NONE;
+            s_cockpit_slots[i].type = type;
+            s_cockpit_slots[i].value[0] = '\0';
+            s_persisted_cockpit_types[i] = type;
+        }
+        s_cockpit_types_persisted = true;
+    }
+}
+
+static void parse_cockpit_data(const char *raw) {
+    if (!raw || raw[0] == '\0') return;
+    const char *p = raw;
+    uint8_t new_types[COCKPIT_SLOT_COUNT];
+    for (int i = 0; i < COCKPIT_SLOT_COUNT; i++) {
+        new_types[i] = s_cockpit_slots[i].type;
+    }
+
+    int slot_idx = 0;
+    while (*p && slot_idx < COCKPIT_SLOT_COUNT) {
+        // Parse integer type before ','
+        int parsed_type = 0;
+        bool has_digit = false;
+        while (*p && *p != ',' && *p != '|') {
+            if (*p >= '0' && *p <= '9') {
+                parsed_type = parsed_type * 10 + (*p - '0');
+                has_digit = true;
+            }
+            p++;
+        }
+        uint8_t type = (has_digit && parsed_type >= 0 && parsed_type <= COCKPIT_SLOT_TYPE_MAX)
+            ? (uint8_t)parsed_type
+            : COCKPIT_SLOT_NONE;
+
+        if (*p == ',') p++;
+
+        // Copy value until '|' or end
+        size_t len = 0;
+        while (*p && *p != '|') {
+            if (len + 1 < sizeof(s_cockpit_slots[slot_idx].value)) {
+                s_cockpit_slots[slot_idx].value[len++] = *p;
+            }
+            p++;
+        }
+        s_cockpit_slots[slot_idx].value[len] = '\0';
+        s_cockpit_slots[slot_idx].type = type;
+        new_types[slot_idx] = type;
+
+        if (*p == '|') p++;
+        slot_idx++;
+    }
+
+    if (slot_idx > 0) {
+        bool changed = !s_cockpit_types_persisted;
+        for (int i = 0; i < COCKPIT_SLOT_COUNT; i++) {
+            if (new_types[i] != s_persisted_cockpit_types[i]) {
+                changed = true;
+                break;
+            }
+        }
+        if (changed) {
+            PersistedCockpitSlots to_save;
+            to_save.magic = COCKPIT_SLOTS_PERSIST_MAGIC;
+            for (int i = 0; i < COCKPIT_SLOT_COUNT; i++) {
+                to_save.types[i] = new_types[i];
+                s_persisted_cockpit_types[i] = new_types[i];
+            }
+            persist_write_data(PK_COCKPIT_SLOTS, &to_save, sizeof(to_save));
+            s_cockpit_types_persisted = true;
+        }
+    }
+}
+
+const CockpitSlot* comm_service_get_cockpit_slots(void) {
+    return s_cockpit_slots;
+}
 static bool *s_is_long_workout_ptr = NULL;
 static ActivityType *s_current_activity_ptr = NULL;
 static bool s_map_open_requested = false;
@@ -1415,6 +1519,12 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
                 should_update_ui = true;
             }
         }
+        else if (t->key == MESSAGE_KEY_KEY_COCKPIT_DATA) {
+            if (t->type == TUPLE_CSTRING) {
+                parse_cockpit_data(t->value->cstring);
+                should_update_ui = true;
+            }
+        }
         else if (t->key == MESSAGE_KEY_MID_ID) {
             int target_id = (int)app_get_int_from_tuple(t);
             graph_data_select_mid_by_id(target_id);
@@ -1741,6 +1851,7 @@ static void outbox_failed_callback(DictionaryIterator *iterator, AppMessageResul
 void comm_service_init(CommServiceUIUpdateCallback ui_update_cb, CommServiceGraphDirtyCallback graph_dirty_cb) {
     s_ui_update_cb = ui_update_cb;
     s_graph_dirty_cb = graph_dirty_cb;
+    load_cockpit_slots_from_persist();
 #if IRON_OFFLINE_BUFFER_ENABLED
     telemetry_buffer_init();
     load_offline_session_meta();

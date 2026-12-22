@@ -770,6 +770,7 @@ static void mid_bg_layer_update_callback(Layer *layer, GContext *ctx) {
         .steps = s_step_buf,
         .hr = s_hr_buf,
         .clock = s_clock_buf,
+        .slots = comm_service_get_cockpit_slots(),
     };
     ui_mid_bg_layer_update_proc(layer, ctx, s_app_state, s_current_main_bg, s_current_main_fg, s_is_discard_confirm, &cockpit);
 }

@@ -63,3 +63,4 @@ void comm_service_begin_phone_wakeup(void);
 void comm_service_cancel_phone_wakeup(void);
 bool comm_service_is_waking_phone(void);
 bool comm_service_is_auto_paused(void);
+const CockpitSlot* comm_service_get_cockpit_slots(void);

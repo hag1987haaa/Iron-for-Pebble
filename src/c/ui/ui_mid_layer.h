@@ -6,6 +6,7 @@ typedef struct {
     const char *steps;
     const char *hr;
     const char *clock;
+    const CockpitSlot *slots;
 } MidCockpitBuffers;
 
 void ui_metric_render_page(GContext *ctx, GRect bounds, const MetricPageData *page, bool is_inverted, GColor main_bg, GColor main_fg, int screen_width);
