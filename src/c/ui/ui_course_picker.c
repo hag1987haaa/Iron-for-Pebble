@@ -100,11 +100,33 @@ static void update_marquee_content(void) {}
 #endif
 
 void ui_course_picker_init(void) {
-    if (persist_exists(PK_COURSES_COUNT) && persist_exists(PK_COURSES_DATA)) {
+    memset(s_courses, 0, sizeof(s_courses));
+    if (persist_exists(PK_COURSES_COUNT)) {
         s_course_count = persist_read_int(PK_COURSES_COUNT);
         if (s_course_count < 0) s_course_count = 0;
         if (s_course_count > MAX_COURSES) s_course_count = MAX_COURSES;
-        persist_read_data(PK_COURSES_DATA, s_courses, sizeof(s_courses));
+
+        if (s_course_count > 0) {
+            if (persist_exists(PK_COURSES_DATA)) {
+                int first_count = (s_course_count > COURSES_PERSIST_CHUNK) ? COURSES_PERSIST_CHUNK : s_course_count;
+                persist_read_data(PK_COURSES_DATA, &s_courses[0], sizeof(CourseItem) * first_count);
+
+                if (s_course_count > COURSES_PERSIST_CHUNK) {
+                    if (persist_exists(PK_COURSES_DATA_2)) {
+                        int second_count = s_course_count - COURSES_PERSIST_CHUNK;
+                        persist_read_data(PK_COURSES_DATA_2, &s_courses[COURSES_PERSIST_CHUNK], sizeof(CourseItem) * second_count);
+                    } else {
+                        // Legacy single-key data or missing second chunk: keep first chunk safely
+                        s_course_count = COURSES_PERSIST_CHUNK;
+                    }
+                }
+                for (int i = 0; i < s_course_count; i++) {
+                    s_courses[i].name[COURSE_NAME_LEN - 1] = '\0';
+                }
+            } else {
+                s_course_count = 0;
+            }
+        }
     } else {
         // 初期状態: デフォルトコース
 #if MAX_COURSES >= 2
@@ -136,7 +158,18 @@ void ui_course_picker_init(void) {
 
 void ui_course_picker_save(void) {
     persist_write_int(PK_COURSES_COUNT, s_course_count);
-    persist_write_data(PK_COURSES_DATA, s_courses, sizeof(s_courses));
+    int first_count = (s_course_count > COURSES_PERSIST_CHUNK) ? COURSES_PERSIST_CHUNK : s_course_count;
+    if (first_count > 0) {
+        persist_write_data(PK_COURSES_DATA, &s_courses[0], sizeof(CourseItem) * first_count);
+    } else if (persist_exists(PK_COURSES_DATA)) {
+        persist_delete(PK_COURSES_DATA);
+    }
+    if (s_course_count > COURSES_PERSIST_CHUNK) {
+        int second_count = s_course_count - COURSES_PERSIST_CHUNK;
+        persist_write_data(PK_COURSES_DATA_2, &s_courses[COURSES_PERSIST_CHUNK], sizeof(CourseItem) * second_count);
+    } else if (persist_exists(PK_COURSES_DATA_2)) {
+        persist_delete(PK_COURSES_DATA_2);
+    }
 }
 
 // Androidからの一括区切り文字列("1,NAME1|0,NAME2...")のパース＆一括保存

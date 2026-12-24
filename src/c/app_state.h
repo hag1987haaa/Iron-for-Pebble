@@ -83,6 +83,7 @@ typedef enum {
 #define PK_OFFLINE_SESSION 80
 #define PK_HR_INTERVAL 81
 #define PK_COCKPIT_SLOTS 82
+#define PK_COURSES_DATA_2 83
 
 #define COCKPIT_SLOT_COUNT 4
 
@@ -122,6 +123,7 @@ typedef struct {
 #endif
 #define MAX_ACTIVITIES 20
 #define ACTIVITIES_PERSIST_CHUNK 10
+#define COURSES_PERSIST_CHUNK 10
 #define COURSE_NAME_LEN 13
 #define ACTIVITY_NAME_LEN 16
 
