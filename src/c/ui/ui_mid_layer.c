@@ -368,6 +368,30 @@ static void draw_cockpit_icon(GContext *ctx, uint8_t type, int x, int y, GColor 
             graphics_draw_line(ctx, GPoint(x + 1, y - 1), GPoint(x + 4, y - 1));
             break;
 
+        case COCKPIT_SLOT_SKI_DESCENT:
+            // Slope with a down arrow (strictly within x-4..x+4, y-4..y+4)
+            graphics_draw_line(ctx, GPoint(x - 4, y - 1), GPoint(x + 4, y + 4));
+            graphics_draw_line(ctx, GPoint(x + 1, y - 4), GPoint(x + 1, y + 1));
+            graphics_draw_line(ctx, GPoint(x - 1, y - 1), GPoint(x + 1, y + 1));
+            graphics_draw_line(ctx, GPoint(x + 3, y - 1), GPoint(x + 1, y + 1));
+            break;
+
+        case COCKPIT_SLOT_SKI_RUNS:
+            // Zig-zag ski track down a slope
+            graphics_draw_line(ctx, GPoint(x - 4, y - 4), GPoint(x + 3, y - 2));
+            graphics_draw_line(ctx, GPoint(x + 3, y - 2), GPoint(x - 3, y + 1));
+            graphics_draw_line(ctx, GPoint(x - 3, y + 1), GPoint(x + 4, y + 4));
+            break;
+
+        case COCKPIT_SLOT_SKI_MAX_SPEED:
+            // Speed lines + chevron, with a peak bar above
+            graphics_draw_line(ctx, GPoint(x - 4, y - 5), GPoint(x + 4, y - 5));
+            graphics_draw_line(ctx, GPoint(x - 4, y - 1), GPoint(x - 1, y - 1));
+            graphics_draw_line(ctx, GPoint(x - 4, y + 3), GPoint(x - 1, y + 3));
+            graphics_draw_line(ctx, GPoint(x + 1, y - 2), GPoint(x + 4, y + 1));
+            graphics_draw_line(ctx, GPoint(x + 1, y + 4), GPoint(x + 4, y + 1));
+            break;
+
         case COCKPIT_SLOT_NONE:
         default:
             break;
