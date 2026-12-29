@@ -102,7 +102,11 @@ typedef enum {
     COCKPIT_SLOT_AVG_SPEED = 11,
     COCKPIT_SLOT_AVG_POWER = 12,
     COCKPIT_SLOT_AVG_CADENCE = 13,
-    COCKPIT_SLOT_TYPE_MAX = 13
+    // Skiing / snowboarding (values computed on the phone; lift rides excluded)
+    COCKPIT_SLOT_SKI_DESCENT = 14,
+    COCKPIT_SLOT_SKI_RUNS = 15,
+    COCKPIT_SLOT_SKI_MAX_SPEED = 16,
+    COCKPIT_SLOT_TYPE_MAX = 16
 } CockpitSlotType;
 
 typedef struct {
